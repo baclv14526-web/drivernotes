@@ -1,6 +1,7 @@
 package com.driver.notes
 
 import android.Manifest
+import kotlinx.coroutines.launch
 import androidx.activity.enableEdgeToEdge
 import android.annotation.SuppressLint
 import android.os.Bundle
@@ -50,7 +51,10 @@ class MainActivity : ComponentActivity() {
                     getSharedPreferences("settings", MODE_PRIVATE).edit().putInt("theme", mode).apply()
                     Toast.makeText(this@MainActivity, "Giao diện: " + listOf("Theo hệ thống", "Sáng", "Tối")[mode], Toast.LENGTH_SHORT).show()
                 }
-                if (cur == null) ListScreen(vm, mode, onTheme) { editId = it } else EditScreen(vm, cur) { editId = null }
+                var showTrash by rememberSaveable { mutableStateOf(false) }
+                if (showTrash) TrashScreen(vm) { showTrash = false }
+                else if (cur == null) ListScreen(vm, mode, onTheme, { showTrash = true }) { editId = it }
+                else EditScreen(vm, cur) { editId = null }
             }
         }
     }
@@ -59,18 +63,41 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @SuppressLint("MissingPermission")
 @Composable
-fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, open: (Long) -> Unit) {
-    val items by vm.items.collectAsStateWithLifecycle()
+fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: () -> Unit, open: (Long) -> Unit) {
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val items = ui.items
     val q by vm.query.collectAsStateWithLifecycle()
     val sort by vm.sort.collectAsStateWithLifecycle()
-    val tag by vm.tagFilter.collectAsStateWithLifecycle()
+    val tagSel by vm.tagFilter.collectAsStateWithLifecycle()
     val typeF by vm.typeFilter.collectAsStateWithLifecycle()
     val loc by vm.userLoc.collectAsStateWithLifecycle()
+    val trashItems by vm.trash.collectAsStateWithLifecycle()
     var menu by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     var viewer by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
     viewer?.let { ImageViewer(it.first, it.second) { viewer = null } }
     var more by remember { mutableStateOf(false) }
+    val snack = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var toDelete by remember { mutableStateOf<StreetWithImages?>(null) }
+    toDelete?.let { d ->
+        AlertDialog(
+            onDismissRequest = { toDelete = null },
+            title = { Text("Chuyển vào thùng rác?") },
+            text = { Text("“${d.street.name}” sẽ được giữ trong thùng rác $TRASH_DAYS ngày, bạn có thể khôi phục.") },
+            confirmButton = {
+                TextButton({
+                    toDelete = null
+                    vm.moveToTrash(d)
+                    scope.launch {
+                        val r = snack.showSnackbar("Đã chuyển vào thùng rác", actionLabel = "Hoàn tác", duration = SnackbarDuration.Long)
+                        if (r == SnackbarResult.ActionPerformed) vm.restore(d.street.id)
+                    }
+                }) { Text("Xóa") }
+            },
+            dismissButton = { TextButton({ toDelete = null }) { Text("Hủy") } }
+        )
+    }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         uri?.let { vm.exportData(it) { m -> Toast.makeText(ctx, m, Toast.LENGTH_LONG).show() } }
     }
@@ -91,6 +118,7 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, open: (Lo
         else { Toast.makeText(ctx, "Cần cấp quyền vị trí để sắp xếp theo khoảng cách", Toast.LENGTH_SHORT).show(); vm.sort.value = Sort.NEWEST }
     }
     Scaffold(
+        snackbarHost = { SnackbarHost(snack) },
         topBar = { TopAppBar(title = { Text("Sổ tay tài xế") }, actions = {
             IconButton(onTheme) {
                 Icon(when (themeMode) { 1 -> Icons.Default.LightMode; 2 -> Icons.Default.DarkMode; else -> Icons.Default.BrightnessAuto }, "Đổi giao diện")
@@ -115,6 +143,9 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, open: (Lo
                         more = false
                         importLauncher.launch(arrayOf("*/*"))
                     })
+                    DropdownMenuItem(text = { Text("Thùng rác (${trashItems.size})") }, leadingIcon = { Icon(Icons.Default.Delete, null) }, onClick = {
+                        more = false; onTrash()
+                    })
                 }
             }
         }) },
@@ -125,19 +156,24 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, open: (Lo
                 placeholder = { Text("Tìm tên đường, số nhà, ghi chú, hashtag…") },
                 leadingIcon = { Icon(Icons.Default.Search, null) },
                 trailingIcon = { if (q.isNotEmpty()) IconButton({ vm.query.value = "" }) { Icon(Icons.Default.Close, null) } })
+            val filtering = q.isNotEmpty() || typeF != null || tagSel.isNotEmpty()
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Tổng cộng ${ui.total} ghi chú · đang hiển thị ${items.size}", style = MaterialTheme.typography.labelMedium)
+                if (filtering) TextButton({ vm.query.value = ""; vm.typeFilter.value = null; vm.tagFilter.value = emptySet() }) { Text("Xóa bộ lọc") }
+            }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-                item { FilterChip(typeF == null, { vm.typeFilter.value = null }, { Text("Tất cả") }) }
+                item { FilterChip(typeF == null, { vm.typeFilter.value = null }, { Text("Tất cả (${ui.allInScope})") }) }
                 items(PlaceType.values().toList()) { t ->
-                    FilterChip(typeF == t.key, { vm.typeFilter.value = if (typeF == t.key) null else t.key }, { Text(t.label) },
+                    FilterChip(typeF == t.key, { vm.typeFilter.value = if (typeF == t.key) null else t.key }, { Text("${t.label} (${ui.typeCounts[t.key] ?: 0})") },
                         leadingIcon = { Icon(t.icon, null, Modifier.size(18.dp)) })
                 }
             }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-                items(PRESET_TAGS) { t ->
-                    FilterChip(tag == t, { vm.tagFilter.value = if (tag == t) null else t }, { Text("#$t") })
+                items(ui.tagCounts) { (t, n) ->
+                    FilterChip(t in tagSel, { vm.tagFilter.value = if (t in tagSel) tagSel - t else tagSel + t }, { Text("#$t ($n)") })
                 }
             }
-            if (items.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Chưa có ghi chú nào") }
+            if (items.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.Center) { Text(if (filtering) "Không có kết quả phù hợp" else "Chưa có ghi chú nào") }
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 80.dp)) {
                 items(items, key = { it.street.id }) { w ->
                     Card(Modifier.fillMaxWidth().clickable { open(w.street.id) }) {
@@ -163,7 +199,7 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, open: (Lo
                                 }
                                 val la = w.street.lat; val ln = w.street.lng
                                 if (la != null && ln != null) IconButton({ openMaps(ctx, la, ln, w.street.name) }) { Icon(Icons.Default.Map, "Mở Google Maps") }
-                                IconButton({ vm.delete(w) }) { Icon(Icons.Default.Delete, "Xóa") }
+                                IconButton({ toDelete = w }) { Icon(Icons.Default.Delete, "Xóa") }
                             }
                             if (w.street.note.isNotBlank()) Text(w.street.note, maxLines = 2, style = MaterialTheme.typography.bodyMedium)
                             if (w.images.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 8.dp)) {

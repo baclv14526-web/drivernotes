@@ -16,6 +16,7 @@ data class Street(
     val lat: Double? = null,
     val lng: Double? = null,
     val type: String = "road",          // khóa của PlaceType
+    val deletedAt: Long? = null,        // != null: đang ở thùng rác
     val updatedAt: Long = System.currentTimeMillis()
 ) { fun tagList() = tags.split(",").filter { it.isNotBlank() } }
 
@@ -35,6 +36,8 @@ interface StreetDao {
     @Transaction @Query("SELECT * FROM Street") fun all(): Flow<List<StreetWithImages>>
     @Transaction @Query("SELECT * FROM Street WHERE id=:id") suspend fun get(id: Long): StreetWithImages?
     @Query("SELECT * FROM Street") suspend fun list(): List<Street>
+    @Query("UPDATE Street SET deletedAt=:t WHERE id=:id") suspend fun setDeleted(id: Long, t: Long?)
+    @Transaction @Query("SELECT * FROM Street WHERE deletedAt IS NOT NULL AND deletedAt < :before") suspend fun expired(before: Long): List<StreetWithImages>
     @Insert suspend fun insert(s: Street): Long
     @Update suspend fun update(s: Street)
     @Delete suspend fun delete(s: Street)
@@ -55,13 +58,19 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
     }
 }
 
-@Database(entities = [Street::class, StreetImage::class], version = 3, exportSchema = false)
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE Street ADD COLUMN deletedAt INTEGER")
+    }
+}
+
+@Database(entities = [Street::class, StreetImage::class], version = 4, exportSchema = false)
 abstract class AppDb : RoomDatabase() {
     abstract fun dao(): StreetDao
     companion object {
         @Volatile private var inst: AppDb? = null
         fun get(c: Context) = inst ?: synchronized(this) {
-            inst ?: Room.databaseBuilder(c.applicationContext, AppDb::class.java, "notes.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { inst = it }
+            inst ?: Room.databaseBuilder(c.applicationContext, AppDb::class.java, "notes.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { inst = it }
         }
     }
 }

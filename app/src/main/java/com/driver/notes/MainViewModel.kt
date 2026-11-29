@@ -18,6 +18,18 @@ import org.json.JSONObject
 import java.text.Normalizer
 import java.util.UUID
 
+/** Dữ liệu cho màn danh sách: kết quả đã lọc/sắp xếp kèm các số đếm. */
+data class ListUi(
+    val items: List<StreetWithImages> = emptyList(),
+    val total: Int = 0,                                   // tổng số ghi chú (không tính thùng rác)
+    val allInScope: Int = 0,                              // số ghi chú khớp tìm kiếm + hashtag (trước khi lọc loại)
+    val typeCounts: Map<String, Int> = emptyMap(),        // đếm theo loại
+    val tagCounts: List<Pair<String, Int>> = emptyList()  // đếm theo hashtag, nhiều nhất lên đầu
+)
+
+const val TRASH_DAYS = 30L
+const val DAY_MS = 24L * 60 * 60 * 1000
+
 enum class Sort(val label: String) { NEWEST("Mới nhất"), NAME("Tên A→Z"), TYPE("Loại"), NEAR("Gần tôi nhất") }
 
 val PRESET_TAGS = listOf("Đang sửa chữa", "Hỏng đèn giao thông", "Tắc đường", "Ngập nước",
@@ -33,15 +45,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val dao = AppDb.get(app).dao()
     val query = MutableStateFlow("")
     val sort = MutableStateFlow(Sort.NEWEST)
-    val tagFilter = MutableStateFlow<String?>(null)
+    val tagFilter = MutableStateFlow<Set<String>>(emptySet())
     val typeFilter = MutableStateFlow<String?>(null)
 
     /** Vị trí GPS hiện tại của người dùng (vĩ độ, kinh độ), dùng cho sắp xếp "Gần tôi nhất". */
     val userLoc = MutableStateFlow<Pair<Double, Double>?>(null)
 
-    private data class Filters(val q: String, val sort: Sort, val tag: String?, val type: String?, val loc: Pair<Double, Double>?)
+    private data class Filters(val q: String, val sort: Sort, val tags: Set<String>, val type: String?, val loc: Pair<Double, Double>?)
 
-    val items: StateFlow<List<StreetWithImages>> =
+    val ui: StateFlow<ListUi> =
         combine(dao.all(), combine(query, sort, tagFilter, typeFilter, userLoc) { q, s, t, ty, l -> Filters(q, s, t, ty, l) }) { all, f ->
             val k = f.q.fold().trim()
             val cmp: Comparator<StreetWithImages> = when (f.sort) {
@@ -57,12 +69,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }.thenBy { it.street.name.fold() }
                 }
             }
-            all.filter { w ->
+            val live = all.filter { it.street.deletedAt == null }
+            val base = live.filter { w ->
                 val st = w.street
-                (f.tag == null || f.tag in st.tagList()) && (f.type == null || st.type == f.type) &&
-                    (k.isEmpty() || listOf(st.name, st.houseNumber, st.note, st.tags, PlaceType.fromKey(st.type).label).any { it.fold().contains(k) })
-            }.sortedWith(cmp)
-        }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+                k.isEmpty() || listOf(st.name, st.houseNumber, st.note, st.tags, PlaceType.fromKey(st.type).label).any { it.fold().contains(k) }
+            }
+            val byTags = base.filter { w -> f.tags.all { t -> t in w.street.tagList() } }          // chọn nhiều hashtag = phải có đủ
+            val byType = base.filter { f.type == null || it.street.type == f.type }
+            val counts = byType.flatMap { it.street.tagList().distinct() }.groupingBy { it }.eachCount()
+            val tagCounts = (counts.toList() + f.tags.filter { it !in counts }.map { it to 0 })
+                .sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first })
+            ListUi(
+                items = byTags.filter { f.type == null || it.street.type == f.type }.sortedWith(cmp),
+                total = live.size,
+                allInScope = byTags.size,
+                typeCounts = byTags.groupingBy { it.street.type }.eachCount(),
+                tagCounts = tagCounts
+            )
+        }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ListUi())
 
     suspend fun load(id: Long) = dao.get(id)
 
@@ -76,7 +100,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             done()
         }
 
-    fun delete(w: StreetWithImages) = viewModelScope.launch {
+    /** Thùng rác: các ghi chú đã xóa mềm, mới xóa nhất lên đầu. */
+    val trash: StateFlow<List<StreetWithImages>> =
+        dao.all().map { l -> l.filter { it.street.deletedAt != null }.sortedByDescending { it.street.deletedAt } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    init { purgeExpired() }
+
+    fun moveToTrash(w: StreetWithImages) = viewModelScope.launch { dao.setDeleted(w.street.id, System.currentTimeMillis()) }
+    fun restore(id: Long) = viewModelScope.launch { dao.setDeleted(id, null) }
+    fun deleteForever(w: StreetWithImages) = viewModelScope.launch { removeForever(w) }
+    fun emptyTrash() = viewModelScope.launch { dao.expired(Long.MAX_VALUE).forEach { removeForever(it) } }
+    /** Tự xóa hẳn các ghi chú nằm trong thùng rác quá $TRASH_DAYS ngày. */
+    private fun purgeExpired() = viewModelScope.launch {
+        dao.expired(System.currentTimeMillis() - TRASH_DAYS * DAY_MS).forEach { removeForever(it) }
+    }
+    private suspend fun removeForever(w: StreetWithImages) {
         dao.delete(w.street); withContext(Dispatchers.IO) { w.images.forEach { File(it.path).delete() } }
     }
 
@@ -94,7 +133,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun exportData(uri: Uri, done: (String) -> Unit) = viewModelScope.launch {
         val msg = withContext(Dispatchers.IO) {
             runCatching {
-                val all = dao.all().first()
+                val all = dao.all().first().filter { it.street.deletedAt == null }
                 val arr = JSONArray()
                 getApplication<Application>().contentResolver.openOutputStream(uri)!!.use { os ->
                     ZipOutputStream(os.buffered()).use { zip ->
@@ -135,7 +174,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     ZipFile(tmp).use { zip ->
                         val entry = zip.getEntry("data.json") ?: error("Không phải file sao lưu hợp lệ")
                         val arr = JSONObject(zip.getInputStream(entry).readBytes().toString(Charsets.UTF_8)).getJSONArray("streets")
-                        val existing = dao.list().map { Triple(it.name, it.houseNumber, it.updatedAt) }.toMutableSet()
+                        val existing = dao.list().filter { it.deletedAt == null }.map { Triple(it.name, it.houseNumber, it.updatedAt) }.toMutableSet()
                         var added = 0; var skipped = 0
                         for (i in 0 until arr.length()) {
                             val o = arr.getJSONObject(i)
