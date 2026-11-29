@@ -52,9 +52,15 @@ class MainActivity : ComponentActivity() {
                     Toast.makeText(this@MainActivity, "Giao diện: " + listOf("Theo hệ thống", "Sáng", "Tối")[mode], Toast.LENGTH_SHORT).show()
                 }
                 var showTrash by rememberSaveable { mutableStateOf(false) }
+                var tab by rememberSaveable { mutableStateOf(0) }
+                var custEdit by rememberSaveable { mutableStateOf<Long?>(null) }
+                val bar: @Composable () -> Unit = { MainBottomBar(tab) { tab = it } }
+                val ce = custEdit
                 if (showTrash) TrashScreen(vm) { showTrash = false }
-                else if (cur == null) ListScreen(vm, mode, onTheme, { showTrash = true }) { editId = it }
-                else EditScreen(vm, cur) { editId = null }
+                else if (ce != null) CustomerEditScreen(vm, ce) { custEdit = null }
+                else if (cur != null) EditScreen(vm, cur) { editId = null }
+                else if (tab == 1) CustomerScreen(vm, mode, onTheme, bar) { custEdit = it }
+                else ListScreen(vm, mode, onTheme, { showTrash = true }, bar) { editId = it }
             }
         }
     }
@@ -63,7 +69,7 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @SuppressLint("MissingPermission")
 @Composable
-fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: () -> Unit, open: (Long) -> Unit) {
+fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: () -> Unit, bottomBar: @Composable () -> Unit, open: (Long) -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val items = ui.items
     val q by vm.query.collectAsStateWithLifecycle()
@@ -119,6 +125,7 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
     }
     Scaffold(
         snackbarHost = { SnackbarHost(snack) },
+        bottomBar = bottomBar,
         topBar = { TopAppBar(title = { Text("Sổ tay tài xế") }, actions = {
             IconButton(onTheme) {
                 Icon(when (themeMode) { 1 -> Icons.Default.LightMode; 2 -> Icons.Default.DarkMode; else -> Icons.Default.BrightnessAuto }, "Đổi giao diện")

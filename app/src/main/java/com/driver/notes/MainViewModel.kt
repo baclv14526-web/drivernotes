@@ -1,6 +1,7 @@
 package com.driver.notes
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -105,7 +106,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         dao.all().map { l -> l.filter { it.street.deletedAt != null }.sortedByDescending { it.street.deletedAt } }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    init { purgeExpired() }
+    init { purgeExpired(); seedCustomerTypes() }
+
+    val customerTypes: StateFlow<List<CustomerType>> =
+        dao.customerTypes().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    suspend fun loadCustomerType(id: Long) = dao.customerType(id)
+
+    fun saveCustomerType(id: Long, name: String, level: Int, signs: String, advice: String, done: () -> Unit) = viewModelScope.launch {
+        val c = CustomerType(if (id > 0) id else 0, name.trim(), level, signs.trim(), advice.trim())
+        if (id > 0) dao.updateCustomerType(c) else dao.insertCustomerType(c)
+        done()
+    }
+
+    fun deleteCustomerType(c: CustomerType) = viewModelScope.launch { dao.deleteCustomerType(c) }
+
+    /** Gợi ý sẵn các loại khách ở lần đầu mở app (chỉ một lần, xóa hết rồi cũng không tự thêm lại). */
+    private fun seedCustomerTypes() = viewModelScope.launch(Dispatchers.IO) {
+        val prefs = getApplication<Application>().getSharedPreferences("settings", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("customer_types_seeded", false)) {
+            if (dao.customerTypeCount() == 0) DEFAULT_CUSTOMER_TYPES.forEach { dao.insertCustomerType(it) }
+            prefs.edit().putBoolean("customer_types_seeded", true).apply()
+        }
+    }
 
     fun moveToTrash(w: StreetWithImages) = viewModelScope.launch { dao.setDeleted(w.street.id, System.currentTimeMillis()) }
     fun restore(id: Long) = viewModelScope.launch { dao.setDeleted(id, null) }
