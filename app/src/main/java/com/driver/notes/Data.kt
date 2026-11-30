@@ -17,6 +17,23 @@ data class CustomerType(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+/** Một lần gặp khách thuộc một loại nào đó, có thể gắn với một địa điểm. outcome: thứ tự của Outcome. */
+@Entity(
+    foreignKeys = [
+        ForeignKey(CustomerType::class, ["id"], ["customerTypeId"], onDelete = ForeignKey.CASCADE),
+        ForeignKey(Street::class, ["id"], ["streetId"], onDelete = ForeignKey.SET_NULL)
+    ],
+    indices = [Index("customerTypeId"), Index("streetId")]
+)
+data class Encounter(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val customerTypeId: Long,
+    val streetId: Long? = null,
+    val note: String = "",
+    val outcome: Int = 0,
+    val occurredAt: Long = System.currentTimeMillis()
+)
+
 @Entity
 data class Street(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -55,6 +72,14 @@ interface StreetDao {
     @Insert suspend fun insertCustomerType(c: CustomerType): Long
     @Update suspend fun updateCustomerType(c: CustomerType)
     @Delete suspend fun deleteCustomerType(c: CustomerType)
+    @Query("SELECT * FROM CustomerType") suspend fun customerTypeList(): List<CustomerType>
+    @Query("SELECT * FROM Encounter ORDER BY occurredAt DESC") fun encounters(): Flow<List<Encounter>>
+    @Query("SELECT * FROM Encounter") suspend fun encounterList(): List<Encounter>
+    @Query("SELECT * FROM Encounter WHERE id=:id") suspend fun encounter(id: Long): Encounter?
+    @Query("DELETE FROM Encounter WHERE id=:id") suspend fun deleteEncounterById(id: Long)
+    @Insert suspend fun insertEncounter(e: Encounter): Long
+    @Update suspend fun updateEncounter(e: Encounter)
+    @Delete suspend fun deleteEncounter(e: Encounter)
     @Insert suspend fun insert(s: Street): Long
     @Update suspend fun update(s: Street)
     @Delete suspend fun delete(s: Street)
@@ -87,13 +112,21 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
     }
 }
 
-@Database(entities = [Street::class, StreetImage::class, CustomerType::class], version = 5, exportSchema = false)
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS `Encounter` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `customerTypeId` INTEGER NOT NULL, `streetId` INTEGER, `note` TEXT NOT NULL, `outcome` INTEGER NOT NULL, `occurredAt` INTEGER NOT NULL, FOREIGN KEY(`customerTypeId`) REFERENCES `CustomerType`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE, FOREIGN KEY(`streetId`) REFERENCES `Street`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_Encounter_customerTypeId` ON `Encounter` (`customerTypeId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_Encounter_streetId` ON `Encounter` (`streetId`)")
+    }
+}
+
+@Database(entities = [Street::class, StreetImage::class, CustomerType::class, Encounter::class], version = 6, exportSchema = false)
 abstract class AppDb : RoomDatabase() {
     abstract fun dao(): StreetDao
     companion object {
         @Volatile private var inst: AppDb? = null
         fun get(c: Context) = inst ?: synchronized(this) {
-            inst ?: Room.databaseBuilder(c.applicationContext, AppDb::class.java, "notes.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { inst = it }
+            inst ?: Room.databaseBuilder(c.applicationContext, AppDb::class.java, "notes.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { inst = it }
         }
     }
 }

@@ -121,6 +121,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteCustomerType(c: CustomerType) = viewModelScope.launch { dao.deleteCustomerType(c) }
 
+    // ----- Nhật ký gặp khách -----
+    val encounters: StateFlow<List<Encounter>> =
+        dao.encounters().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Danh sách địa điểm (không tính thùng rác) để chọn khi ghi nhật ký. */
+    val places: StateFlow<List<Street>> =
+        dao.all().map { l -> l.map { it.street }.filter { it.deletedAt == null }.sortedBy { it.name.fold() } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    suspend fun loadEncounter(id: Long) = dao.encounter(id)
+
+    /** Ghi nhanh: lưu ngay một lần gặp với thời gian hiện tại, trả về id để có thể hoàn tác. */
+    fun quickLog(typeId: Long, onDone: (Long) -> Unit) = viewModelScope.launch {
+        onDone(dao.insertEncounter(Encounter(customerTypeId = typeId)))
+    }
+    fun saveEncounter(e: Encounter, done: () -> Unit) = viewModelScope.launch {
+        if (e.id > 0) dao.updateEncounter(e) else dao.insertEncounter(e)
+        done()
+    }
+    fun deleteEncounter(e: Encounter) = viewModelScope.launch { dao.deleteEncounter(e) }
+    fun restoreEncounter(e: Encounter) = viewModelScope.launch { dao.insertEncounter(e) }
+    fun deleteEncounterById(id: Long) = viewModelScope.launch { dao.deleteEncounterById(id) }
+
     /** Gợi ý sẵn các loại khách ở lần đầu mở app (chỉ một lần, xóa hết rồi cũng không tự thêm lại). */
     private fun seedCustomerTypes() = viewModelScope.launch(Dispatchers.IO) {
         val prefs = getApplication<Application>().getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -171,16 +194,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 }
                             }
                             val s = w.street
-                            arr.put(JSONObject().put("name", s.name).put("houseNumber", s.houseNumber).put("note", s.note)
+                            arr.put(JSONObject().put("id", s.id).put("name", s.name).put("houseNumber", s.houseNumber).put("note", s.note)
                                 .put("tags", s.tags).put("lat", s.lat ?: JSONObject.NULL).put("lng", s.lng ?: JSONObject.NULL)
                                 .put("type", s.type).put("updatedAt", s.updatedAt).put("images", imgs))
                         }
                         zip.putNextEntry(ZipEntry("data.json"))
-                        zip.write(JSONObject().put("version", 1).put("streets", arr).toString().toByteArray())
+                        val ctArr = JSONArray()
+                        dao.customerTypeList().forEach {
+                            ctArr.put(JSONObject().put("id", it.id).put("name", it.name).put("level", it.level)
+                                .put("signs", it.signs).put("advice", it.advice).put("updatedAt", it.updatedAt))
+                        }
+                        val enArr = JSONArray()
+                        dao.encounterList().forEach { e ->
+                            enArr.put(JSONObject().put("typeId", e.customerTypeId).put("streetId", e.streetId ?: JSONObject.NULL)
+                                .put("note", e.note).put("outcome", e.outcome).put("occurredAt", e.occurredAt))
+                        }
+                        zip.write(JSONObject().put("version", 2).put("streets", arr)
+                            .put("customerTypes", ctArr).put("encounters", enArr).toString().toByteArray())
                         zip.closeEntry()
                     }
                 }
-                "Đã xuất ${all.size} ghi chú"
+                "Đã xuất ${all.size} ghi chú địa điểm và dữ liệu khách hàng"
             }.getOrElse { "Lỗi xuất dữ liệu: ${it.message}" }
         }
         done(msg)
@@ -196,13 +230,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 try {
                     ZipFile(tmp).use { zip ->
                         val entry = zip.getEntry("data.json") ?: error("Không phải file sao lưu hợp lệ")
-                        val arr = JSONObject(zip.getInputStream(entry).readBytes().toString(Charsets.UTF_8)).getJSONArray("streets")
-                        val existing = dao.list().filter { it.deletedAt == null }.map { Triple(it.name, it.houseNumber, it.updatedAt) }.toMutableSet()
+                        val json = JSONObject(zip.getInputStream(entry).readBytes().toString(Charsets.UTF_8))
+                        val arr = json.getJSONArray("streets")
+                        val existing = dao.list().filter { it.deletedAt == null }.associate { Triple(it.name, it.houseNumber, it.updatedAt) to it.id }.toMutableMap()
+                        val streetIds = mutableMapOf<Long, Long>()   // id cũ trong file -> id mới trong máy
                         var added = 0; var skipped = 0
                         for (i in 0 until arr.length()) {
                             val o = arr.getJSONObject(i)
                             val key = Triple(o.getString("name"), o.optString("houseNumber"), o.optLong("updatedAt"))
-                            if (key in existing) { skipped++; continue }
+                            val oldId = o.optLong("id", -1)
+                            val dup = existing[key]
+                            if (dup != null) { streetIds[oldId] = dup; skipped++; continue }
                             val paths = mutableListOf<String>()
                             o.optJSONArray("images")?.let { imgs ->
                                 for (j in 0 until imgs.length()) {
@@ -216,9 +254,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 lng = if (o.isNull("lng")) null else o.getDouble("lng"),
                                 type = o.optString("type").ifBlank { "road" }, updatedAt = key.third))
                             dao.addImages(paths.map { StreetImage(streetId = sid, path = it) })
-                            existing += key; added++
+                            existing[key] = sid; streetIds[oldId] = sid; added++
                         }
-                        "Đã nhập $added ghi chú" + if (skipped > 0) ", bỏ qua $skipped ghi chú trùng" else ""
+                        // Loại khách: trùng tên + mức độ thì dùng lại loại có sẵn
+                        val typeIds = mutableMapOf<Long, Long>()
+                        val curTypes = dao.customerTypeList()
+                        val ta = json.optJSONArray("customerTypes")
+                        if (ta != null) for (i in 0 until ta.length()) {
+                            val o = ta.getJSONObject(i)
+                            val name = o.getString("name"); val level = o.optInt("level", 1)
+                            val same = curTypes.firstOrNull { it.name == name && it.level == level }
+                            typeIds[o.optLong("id", -1)] = same?.id ?: dao.insertCustomerType(CustomerType(
+                                name = name, level = level, signs = o.optString("signs"), advice = o.optString("advice"),
+                                updatedAt = o.optLong("updatedAt", System.currentTimeMillis())))
+                        }
+                        // Nhật ký gặp khách: bỏ qua bản ghi trùng (cùng loại, thời gian, ghi chú)
+                        var encAdded = 0
+                        val curEnc = dao.encounterList().map { Triple(it.customerTypeId, it.occurredAt, it.note) }.toMutableSet()
+                        val ea = json.optJSONArray("encounters")
+                        if (ea != null) for (i in 0 until ea.length()) {
+                            val o = ea.getJSONObject(i)
+                            val tid = typeIds[o.optLong("typeId", -1)] ?: continue
+                            val at = o.optLong("occurredAt"); val note = o.optString("note")
+                            if (!curEnc.add(Triple(tid, at, note))) continue
+                            val sid = if (o.isNull("streetId")) null else streetIds[o.optLong("streetId")]
+                            dao.insertEncounter(Encounter(customerTypeId = tid, streetId = sid, note = note, outcome = o.optInt("outcome"), occurredAt = at))
+                            encAdded++
+                        }
+                        "Đã nhập $added ghi chú" + (if (skipped > 0) ", bỏ qua $skipped ghi chú trùng" else "") +
+                            (if (encAdded > 0) ", $encAdded lần gặp khách" else "")
                     }
                 } finally { tmp.delete() }
             }.getOrElse { "Lỗi nhập dữ liệu: ${it.message}" }

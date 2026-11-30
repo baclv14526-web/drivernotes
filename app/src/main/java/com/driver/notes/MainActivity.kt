@@ -55,11 +55,15 @@ class MainActivity : ComponentActivity() {
                 var tab by rememberSaveable { mutableStateOf(0) }
                 var custEdit by rememberSaveable { mutableStateOf<Long?>(null) }
                 val bar: @Composable () -> Unit = { MainBottomBar(tab) { tab = it } }
+                var custSub by rememberSaveable { mutableStateOf(0) }
+                var encEdit by rememberSaveable { mutableStateOf<Long?>(null) }
                 val ce = custEdit
+                val ee = encEdit
                 if (showTrash) TrashScreen(vm) { showTrash = false }
                 else if (ce != null) CustomerEditScreen(vm, ce) { custEdit = null }
+                else if (ee != null) EncounterEditScreen(vm, ee) { encEdit = null }
                 else if (cur != null) EditScreen(vm, cur) { editId = null }
-                else if (tab == 1) CustomerScreen(vm, mode, onTheme, bar) { custEdit = it }
+                else if (tab == 1) CustomerScreen(vm, mode, onTheme, bar, custSub, { custSub = it }, { custEdit = it }, { encEdit = it })
                 else ListScreen(vm, mode, onTheme, { showTrash = true }, bar) { editId = it }
             }
         }

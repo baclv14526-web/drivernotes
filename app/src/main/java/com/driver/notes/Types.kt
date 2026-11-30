@@ -57,3 +57,12 @@ val DEFAULT_CUSTOMER_TYPES = listOf(
         signs = "Lời lẽ đe dọa, chửi bới, hung hăng, cố tình gây sự.",
         advice = "Không đáp trả, giữ khoảng cách. Dừng xe ở nơi đông người, sáng đèn. Bật ghi hình hành trình, liên hệ hỗ trợ của ứng dụng. Gọi 113 nếu bị đe dọa trực tiếp.")
 )
+
+/** Kết quả của một lần gặp khách. Thứ tự (ordinal) được lưu trong database, đừng đổi thứ tự. */
+enum class Outcome(val label: String) {
+    SMOOTH("Êm đẹp"), TIP("Có tip"), CANCELLED("Bị hủy"), DISPUTE("Có tranh cãi");
+
+    companion object {
+        fun fromInt(i: Int) = values().getOrElse(i) { SMOOTH }
+    }
+}
