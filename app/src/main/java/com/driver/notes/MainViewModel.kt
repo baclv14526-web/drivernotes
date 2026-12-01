@@ -130,6 +130,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         dao.all().map { l -> l.map { it.street }.filter { it.deletedAt == null }.sortedBy { it.name.fold() } }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    /** Mỗi địa điểm: các loại khách đã gặp và số lần (nhiều nhất lên đầu). */
+    val placeEncounterSummary: StateFlow<Map<Long, List<Pair<CustomerType, Int>>>> =
+        combine(dao.encounters(), dao.customerTypes()) { logs, types ->
+            val tm = types.associateBy { it.id }
+            logs.filter { it.streetId != null }.groupBy { it.streetId!! }.mapValues { (_, l) ->
+                l.groupingBy { it.customerTypeId }.eachCount().entries
+                    .mapNotNull { (tid, n) -> tm[tid]?.let { t -> t to n } }
+                    .sortedWith(compareByDescending<Pair<CustomerType, Int>> { it.second }.thenByDescending { it.first.level })
+            }
+        }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
     suspend fun loadEncounter(id: Long) = dao.encounter(id)
 
     /** Ghi nhanh: lưu ngay một lần gặp với thời gian hiện tại, trả về id để có thể hoàn tác. */

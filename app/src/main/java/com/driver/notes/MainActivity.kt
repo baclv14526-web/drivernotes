@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
                 }
                 var showTrash by rememberSaveable { mutableStateOf(false) }
                 var tab by rememberSaveable { mutableStateOf(0) }
+                var showStats by rememberSaveable { mutableStateOf(false) }
                 var custEdit by rememberSaveable { mutableStateOf<Long?>(null) }
                 val bar: @Composable () -> Unit = { MainBottomBar(tab) { tab = it } }
                 var custSub by rememberSaveable { mutableStateOf(0) }
@@ -60,10 +61,11 @@ class MainActivity : ComponentActivity() {
                 val ce = custEdit
                 val ee = encEdit
                 if (showTrash) TrashScreen(vm) { showTrash = false }
+                else if (showStats) StatsScreen(vm) { showStats = false }
                 else if (ce != null) CustomerEditScreen(vm, ce) { custEdit = null }
                 else if (ee != null) EncounterEditScreen(vm, ee) { encEdit = null }
                 else if (cur != null) EditScreen(vm, cur) { editId = null }
-                else if (tab == 1) CustomerScreen(vm, mode, onTheme, bar, custSub, { custSub = it }, { custEdit = it }, { encEdit = it })
+                else if (tab == 1) CustomerScreen(vm, mode, onTheme, bar, custSub, { custSub = it }, { custEdit = it }, { encEdit = it }, { showStats = true })
                 else ListScreen(vm, mode, onTheme, { showTrash = true }, bar) { editId = it }
             }
         }
@@ -82,6 +84,7 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
     val typeF by vm.typeFilter.collectAsStateWithLifecycle()
     val loc by vm.userLoc.collectAsStateWithLifecycle()
     val trashItems by vm.trash.collectAsStateWithLifecycle()
+    val summary by vm.placeEncounterSummary.collectAsStateWithLifecycle()
     var menu by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     var viewer by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
@@ -213,6 +216,13 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
                                 IconButton({ toDelete = w }) { Icon(Icons.Default.Delete, "Xóa") }
                             }
                             if (w.street.note.isNotBlank()) Text(w.street.note, maxLines = 2, style = MaterialTheme.typography.bodyMedium)
+                            val seen = summary[w.street.id]
+                            if (!seen.isNullOrEmpty()) {
+                                val worst = AlertLevel.fromInt(seen.maxOf { it.first.level })
+                                Text("Hay gặp: " + seen.take(2).joinToString(", ") { "${it.first.name} (${it.second})" } +
+                                    (if (seen.size > 2) " +${seen.size - 2}" else ""),
+                                    style = MaterialTheme.typography.labelMedium, color = worst.color, modifier = Modifier.padding(top = 4.dp))
+                            }
                             if (w.images.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 8.dp)) {
                                 itemsIndexed(w.images) { i, im ->
                                     AsyncImage(im.path, null, Modifier.size(72.dp).clip(RoundedCornerShape(8.dp)).clickable { viewer = w.images.map { it.path } to i }, contentScale = ContentScale.Crop)
@@ -239,6 +249,7 @@ fun EditScreen(vm: MainViewModel, id: Long, close: () -> Unit) {
     var custom by remember { mutableStateOf("") }
     var coord by remember { mutableStateOf("") }
     var type by remember { mutableStateOf(PlaceType.ROAD.key) }
+    val summary by vm.placeEncounterSummary.collectAsStateWithLifecycle()
     var locating by remember { mutableStateOf(false) }
     var viewer by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
     val ctx = LocalContext.current
@@ -300,6 +311,18 @@ fun EditScreen(vm: MainViewModel, id: Long, close: () -> Unit) {
                 Icon(Icons.Default.Map, null); Spacer(Modifier.width(8.dp)); Text("Mở Google Maps")
             }
 
+            val seen = summary[id]
+            if (id > 0 && !seen.isNullOrEmpty()) {
+                Text("Khách đã gặp ở đây", style = MaterialTheme.typography.titleSmall)
+                seen.forEach { (t, n) ->
+                    val lv = AlertLevel.fromInt(t.level)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(lv.icon, null, Modifier.size(18.dp), tint = lv.color)
+                        Spacer(Modifier.width(8.dp))
+                        Text("${t.name}: $n lần", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
             Text("Hashtag", style = MaterialTheme.typography.titleSmall)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 (PRESET_TAGS + tags.filter { it !in PRESET_TAGS }).forEach { t ->

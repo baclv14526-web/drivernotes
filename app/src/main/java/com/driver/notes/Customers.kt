@@ -48,7 +48,7 @@ fun MainBottomBar(tab: Int, onTab: (Int) -> Unit) {
 @Composable
 fun CustomerScreen(
     vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, bottomBar: @Composable () -> Unit,
-    sub: Int, onSub: (Int) -> Unit, onEditType: (Long) -> Unit, onEditEncounter: (Long) -> Unit
+    sub: Int, onSub: (Int) -> Unit, onEditType: (Long) -> Unit, onEditEncounter: (Long) -> Unit, onStats: () -> Unit
 ) {
     val types by vm.customerTypes.collectAsStateWithLifecycle()
     val logs by vm.encounters.collectAsStateWithLifecycle()
@@ -109,6 +109,7 @@ fun CustomerScreen(
         topBar = {
             Column {
                 TopAppBar(title = { Text("Khách hàng") }, actions = {
+                    IconButton(onStats) { Icon(Icons.Default.BarChart, "Thống kê") }
                     IconButton(onTheme) {
                         Icon(when (themeMode) { 1 -> Icons.Default.LightMode; 2 -> Icons.Default.DarkMode; else -> Icons.Default.BrightnessAuto }, "Đổi giao diện")
                     }
