@@ -63,7 +63,7 @@ private object VideoLoader {
 fun VideoThumb(path: String, size: Dp, onClick: () -> Unit) {
     val loader = VideoLoader.get(LocalContext.current)
     Box(Modifier.size(size).clip(RoundedCornerShape(8.dp)).background(Color.Black).clickable(onClick = onClick), Alignment.Center) {
-        AsyncImage(mediaModel(path), null, Modifier.fillMaxSize(), imageLoader = loader, contentScale = ContentScale.Crop)
+        AsyncImage(model = mediaModel(path), contentDescription = null, imageLoader = loader, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         Icon(Icons.Default.PlayCircle, "Phát video", Modifier.size(size / 2), tint = Color.White.copy(alpha = 0.9f))
     }
 }
