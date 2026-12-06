@@ -34,6 +34,10 @@ data class Encounter(
     val occurredAt: Long = System.currentTimeMillis()
 )
 
+/** Thu nhập một ngày. epochDay = số ngày kể từ 1/1/1970 theo giờ địa phương. target: kỳ vọng của ngày đó (0 = ngày nghỉ). */
+@Entity
+data class IncomeDay(@PrimaryKey val epochDay: Long, val actual: Long, val target: Long? = null)
+
 @Entity
 data class Street(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -54,9 +58,16 @@ data class Street(
 )
 data class StreetImage(@PrimaryKey(autoGenerate = true) val id: Long = 0, val streetId: Long, val path: String)
 
+@Entity(
+    foreignKeys = [ForeignKey(Street::class, ["id"], ["streetId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index("streetId")]
+)
+data class StreetVideo(@PrimaryKey(autoGenerate = true) val id: Long = 0, val streetId: Long, val path: String)
+
 data class StreetWithImages(
     @Embedded val street: Street,
-    @Relation(parentColumn = "id", entityColumn = "streetId") val images: List<StreetImage>
+    @Relation(parentColumn = "id", entityColumn = "streetId") val images: List<StreetImage>,
+    @Relation(parentColumn = "id", entityColumn = "streetId") val videos: List<StreetVideo>
 )
 
 @Dao
@@ -80,10 +91,16 @@ interface StreetDao {
     @Insert suspend fun insertEncounter(e: Encounter): Long
     @Update suspend fun updateEncounter(e: Encounter)
     @Delete suspend fun deleteEncounter(e: Encounter)
+    @Query("SELECT * FROM IncomeDay") fun incomeDays(): Flow<List<IncomeDay>>
+    @Query("SELECT * FROM IncomeDay") suspend fun incomeList(): List<IncomeDay>
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertIncome(d: IncomeDay)
+    @Query("DELETE FROM IncomeDay WHERE epochDay=:day") suspend fun deleteIncome(day: Long)
     @Insert suspend fun insert(s: Street): Long
     @Update suspend fun update(s: Street)
     @Delete suspend fun delete(s: Street)
     @Insert suspend fun addImages(list: List<StreetImage>)
+    @Insert suspend fun addVideos(list: List<StreetVideo>)
+    @Query("DELETE FROM StreetVideo WHERE streetId=:id") suspend fun clearVideos(id: Long)
     @Query("DELETE FROM StreetImage WHERE streetId=:id") suspend fun clearImages(id: Long)
 }
 
@@ -120,13 +137,26 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
     }
 }
 
-@Database(entities = [Street::class, StreetImage::class, CustomerType::class, Encounter::class], version = 6, exportSchema = false)
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS `StreetVideo` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `streetId` INTEGER NOT NULL, `path` TEXT NOT NULL, FOREIGN KEY(`streetId`) REFERENCES `Street`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_StreetVideo_streetId` ON `StreetVideo` (`streetId`)")
+    }
+}
+
+val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS `IncomeDay` (`epochDay` INTEGER NOT NULL, `actual` INTEGER NOT NULL, `target` INTEGER, PRIMARY KEY(`epochDay`))")
+    }
+}
+
+@Database(entities = [Street::class, StreetImage::class, CustomerType::class, Encounter::class, StreetVideo::class, IncomeDay::class], version = 8, exportSchema = false)
 abstract class AppDb : RoomDatabase() {
     abstract fun dao(): StreetDao
     companion object {
         @Volatile private var inst: AppDb? = null
         fun get(c: Context) = inst ?: synchronized(this) {
-            inst ?: Room.databaseBuilder(c.applicationContext, AppDb::class.java, "notes.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { inst = it }
+            inst ?: Room.databaseBuilder(c.applicationContext, AppDb::class.java, "notes.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build().also { inst = it }
         }
     }
 }

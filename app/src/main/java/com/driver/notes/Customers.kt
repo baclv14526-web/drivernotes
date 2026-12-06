@@ -4,6 +4,7 @@ import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -34,12 +35,13 @@ private fun fmtDateTime(t: Long) = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.g
 private fun fmtDate(t: Long) = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date(t))
 private fun fmtTime(t: Long) = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(t))
 
-/** Thanh điều hướng dưới: 0 = Địa điểm, 1 = Khách hàng. */
+/** Thanh điều hướng dưới: 0 = Địa điểm, 1 = Khách hàng, 2 = Thu nhập. */
 @Composable
 fun MainBottomBar(tab: Int, onTab: (Int) -> Unit) {
     NavigationBar {
         NavigationBarItem(tab == 0, { onTab(0) }, { Icon(Icons.Default.Place, null) }, label = { Text("Địa điểm") })
         NavigationBarItem(tab == 1, { onTab(1) }, { Icon(Icons.Default.People, null) }, label = { Text("Khách hàng") })
+        NavigationBarItem(tab == 2, { onTab(2) }, { Icon(Icons.Default.AccountBalanceWallet, null) }, label = { Text("Thu nhập") })
     }
 }
 
@@ -247,15 +249,44 @@ fun CustomerEditScreen(vm: MainViewModel, id: Long, close: () -> Unit) {
     var level by remember { mutableStateOf(AlertLevel.CAUTION.ordinal) }
     var signs by remember { mutableStateOf("") }
     var advice by remember { mutableStateOf("") }
+    val ctx = LocalContext.current
+    var initial by remember { mutableStateOf<String?>(null) }
+    var askDiscard by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    val snapshot = { listOf(name, level, signs, advice).toString() }
     LaunchedEffect(id) {
         if (id > 0) vm.loadCustomerType(id)?.let { name = it.name; level = it.level; signs = it.signs; advice = it.advice }
+        initial = snapshot()
     }
-    BackHandler(onBack = close)
+    val save: (Boolean) -> Unit = { auto ->
+        saving = true
+        vm.saveCustomerType(id, name, level, signs, advice) {
+            if (auto) Toast.makeText(ctx, "Đã tự động lưu", Toast.LENGTH_SHORT).show()
+            close()
+        }
+    }
+    val goBack: () -> Unit = {
+        val init = initial
+        when {
+            saving -> {}
+            init == null || snapshot() == init -> close()
+            name.isNotBlank() -> save(true)
+            else -> askDiscard = true
+        }
+    }
+    BackHandler(onBack = goBack)
+    if (askDiscard) AlertDialog(
+        onDismissRequest = { askDiscard = false },
+        title = { Text("Chưa thể tự động lưu") },
+        text = { Text("Bạn chưa nhập tên loại khách nên chưa được lưu. Thoát và bỏ các thay đổi?") },
+        confirmButton = { TextButton({ askDiscard = false; close() }) { Text("Thoát không lưu") } },
+        dismissButton = { TextButton({ askDiscard = false }) { Text("Ở lại sửa") } }
+    )
     Scaffold(topBar = {
         TopAppBar(
             title = { Text(if (id > 0) "Sửa loại khách" else "Thêm loại khách") },
-            navigationIcon = { IconButton(close) { Icon(Icons.Default.ArrowBack, null) } },
-            actions = { IconButton({ if (name.isNotBlank()) vm.saveCustomerType(id, name, level, signs, advice, close) }) { Icon(Icons.Default.Check, "Lưu") } }
+            navigationIcon = { IconButton(goBack) { Icon(Icons.Default.ArrowBack, null) } },
+            actions = { IconButton({ if (!saving && name.isNotBlank()) save(false) }) { Icon(Icons.Default.Check, "Lưu") } }
         )
     }) { pad ->
         Column(Modifier.padding(pad).padding(12.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -287,21 +318,51 @@ fun EncounterEditScreen(vm: MainViewModel, id: Long, close: () -> Unit) {
     var note by remember { mutableStateOf("") }
     var time by remember { mutableStateOf(System.currentTimeMillis()) }
     var pickPlace by remember { mutableStateOf(false) }
+    var initial by remember { mutableStateOf<String?>(null) }
+    var askDiscard by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    val snapshot = { listOf(typeId, placeId, outcome, note, time).toString() }
     LaunchedEffect(id) {
         if (id > 0) vm.loadEncounter(id)?.let { typeId = it.customerTypeId; placeId = it.streetId; outcome = it.outcome; note = it.note; time = it.occurredAt }
+        initial = snapshot()
     }
-    BackHandler(onBack = close)
+    val save: (Boolean) -> Unit = { auto ->
+        val t = typeId
+        if (t != null) {
+            saving = true
+            vm.saveEncounter(Encounter(if (id > 0) id else 0, t, placeId, note.trim(), outcome, time)) {
+                if (auto) Toast.makeText(ctx, "Đã tự động lưu", Toast.LENGTH_SHORT).show()
+                close()
+            }
+        }
+    }
+    val goBack: () -> Unit = {
+        val init = initial
+        when {
+            saving -> {}
+            init == null || snapshot() == init -> close()
+            typeId != null -> save(true)
+            else -> askDiscard = true
+        }
+    }
+    BackHandler(onBack = goBack)
+    if (askDiscard) AlertDialog(
+        onDismissRequest = { askDiscard = false },
+        title = { Text("Chưa thể tự động lưu") },
+        text = { Text("Bạn chưa chọn loại khách nên lần gặp chưa được lưu. Thoát và bỏ các thay đổi?") },
+        confirmButton = { TextButton({ askDiscard = false; close() }) { Text("Thoát không lưu") } },
+        dismissButton = { TextButton({ askDiscard = false }) { Text("Ở lại sửa") } }
+    )
     if (pickPlace) PlacePickerDialog(places, { placeId = it; pickPlace = false }) { pickPlace = false }
     val placeName = places.firstOrNull { it.id == placeId }?.name
 
     Scaffold(topBar = {
         TopAppBar(
             title = { Text(if (id > 0) "Sửa lần gặp" else "Ghi lần gặp khách") },
-            navigationIcon = { IconButton(close) { Icon(Icons.Default.ArrowBack, null) } },
+            navigationIcon = { IconButton(goBack) { Icon(Icons.Default.ArrowBack, null) } },
             actions = {
                 IconButton({
-                    val t = typeId
-                    if (t != null) vm.saveEncounter(Encounter(if (id > 0) id else 0, t, placeId, note.trim(), outcome, time), close)
+                    if (!saving && typeId != null) save(false)
                 }) { Icon(Icons.Default.Check, "Lưu") }
             }
         )

@@ -28,6 +28,9 @@ data class ListUi(
     val tagCounts: List<Pair<String, Int>> = emptyList()  // đếm theo hashtag, nhiều nhất lên đầu
 )
 
+const val MAX_VIDEOS = 5
+const val MAX_VIDEO_MB = 100L
+const val MAX_VIDEO_BYTES = MAX_VIDEO_MB * 1024 * 1024
 const val TRASH_DAYS = 30L
 const val DAY_MS = 24L * 60 * 60 * 1000
 
@@ -44,6 +47,17 @@ fun String.fold(): String = Normalizer.normalize(lowercase(), Normalizer.Form.NF
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val dao = AppDb.get(app).dao()
+    private val settings = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    // ----- Thu nhập -----
+    /** Kỳ vọng mặc định mỗi ngày (đ). */
+    val dailyTarget = MutableStateFlow(settings.getLong("daily_target", 500_000L))
+    fun setDailyTarget(v: Long) { settings.edit().putLong("daily_target", v).apply(); dailyTarget.value = v }
+
+    val incomeDays: StateFlow<List<IncomeDay>> =
+        dao.incomeDays().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    fun saveIncome(day: Long, actual: Long, target: Long) = viewModelScope.launch { dao.upsertIncome(IncomeDay(day, actual, target)) }
+    fun deleteIncome(day: Long) = viewModelScope.launch { dao.deleteIncome(day) }
     val query = MutableStateFlow("")
     val sort = MutableStateFlow(Sort.NEWEST)
     val tagFilter = MutableStateFlow<Set<String>>(emptySet())
@@ -92,12 +106,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun load(id: Long) = dao.get(id)
 
     /** images: đường dẫn file cũ hoặc content:// uri mới; ảnh mới được copy vào bộ nhớ app. */
-    fun save(id: Long, type: String, name: String, house: String, note: String, tags: List<String>, lat: Double?, lng: Double?, images: List<String>, done: () -> Unit) =
+    fun save(id: Long, type: String, name: String, house: String, note: String, tags: List<String>, lat: Double?, lng: Double?, images: List<String>, videos: List<String>, done: () -> Unit) =
         viewModelScope.launch {
             val paths = withContext(Dispatchers.IO) { images.map { if (it.startsWith("content://")) copyIn(Uri.parse(it)) else it } }
+            val vpaths = withContext(Dispatchers.IO) { videos.take(MAX_VIDEOS).mapNotNull { runCatching { if (it.startsWith("content://")) copyVideoIn(Uri.parse(it)) else it }.getOrNull() } }
             val s = Street(if (id > 0) id else 0, name.trim(), house.trim(), note.trim(), tags.joinToString(","), lat = lat, lng = lng, type = type)
-            val sid = if (id > 0) { dao.update(s); dao.clearImages(id); id } else dao.insert(s)
+            if (id > 0) {   // xóa file ảnh/video đã bị gỡ khỏi ghi chú
+                val old = dao.get(id)
+                withContext(Dispatchers.IO) {
+                    ((old?.images?.map { it.path }.orEmpty() - paths.toSet()) + (old?.videos?.map { it.path }.orEmpty() - vpaths.toSet()))
+                        .forEach { File(it).delete() }
+                }
+            }
+            val sid = if (id > 0) { dao.update(s); dao.clearImages(id); dao.clearVideos(id); id } else dao.insert(s)
             dao.addImages(paths.map { StreetImage(streetId = sid, path = it) })
+            dao.addVideos(vpaths.map { StreetVideo(streetId = sid, path = it) })
             done()
         }
 
@@ -173,7 +196,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         dao.expired(System.currentTimeMillis() - TRASH_DAYS * DAY_MS).forEach { removeForever(it) }
     }
     private suspend fun removeForever(w: StreetWithImages) {
-        dao.delete(w.street); withContext(Dispatchers.IO) { w.images.forEach { File(it.path).delete() } }
+        dao.delete(w.street)
+        withContext(Dispatchers.IO) { w.images.forEach { File(it.path).delete() }; w.videos.forEach { File(it.path).delete() } }
     }
 
     private fun copyIn(uri: Uri): String =
@@ -185,6 +209,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         f.outputStream().use { i.copyTo(it) }
         return f.absolutePath
     }
+
+    private fun saveVideoStream(i: InputStream): String {
+        val dir = File(getApplication<Application>().filesDir, "video").apply { mkdirs() }
+        val f = File(dir, "${UUID.randomUUID()}.mp4")
+        try {
+            f.outputStream().use { out ->
+                val buf = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val n = i.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > MAX_VIDEO_BYTES) error("Video vượt quá $MAX_VIDEO_MB MB")   // chốt chặn cuối, phòng khi không đọc được kích thước trước
+                    out.write(buf, 0, n)
+                }
+            }
+        } catch (e: Exception) { f.delete(); throw e }
+        return f.absolutePath
+    }
+
+    private fun copyVideoIn(uri: Uri): String =
+        getApplication<Application>().contentResolver.openInputStream(uri)!!.use { saveVideoStream(it) }
 
     /** Xuất toàn bộ ghi chú + ảnh ra 1 file .zip (data.json + thư mục images/). */
     fun exportData(uri: Uri, done: (String) -> Unit) = viewModelScope.launch {
@@ -204,10 +250,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                     imgs.put(n)
                                 }
                             }
+                            val vids = JSONArray()
+                            zip.setLevel(0)   // video đã nén sẵn, lưu thẳng cho nhanh
+                            w.videos.forEach { v ->
+                                val f = File(v.path)
+                                if (f.exists()) {
+                                    val n = "videos/${w.street.id}_${v.id}.mp4"
+                                    zip.putNextEntry(ZipEntry(n)); f.inputStream().use { it.copyTo(zip) }; zip.closeEntry()
+                                    vids.put(n)
+                                }
+                            }
+                            zip.setLevel(java.util.zip.Deflater.DEFAULT_COMPRESSION)
                             val s = w.street
                             arr.put(JSONObject().put("id", s.id).put("name", s.name).put("houseNumber", s.houseNumber).put("note", s.note)
                                 .put("tags", s.tags).put("lat", s.lat ?: JSONObject.NULL).put("lng", s.lng ?: JSONObject.NULL)
-                                .put("type", s.type).put("updatedAt", s.updatedAt).put("images", imgs))
+                                .put("type", s.type).put("updatedAt", s.updatedAt).put("images", imgs).put("videos", vids))
                         }
                         zip.putNextEntry(ZipEntry("data.json"))
                         val ctArr = JSONArray()
@@ -220,8 +277,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             enArr.put(JSONObject().put("typeId", e.customerTypeId).put("streetId", e.streetId ?: JSONObject.NULL)
                                 .put("note", e.note).put("outcome", e.outcome).put("occurredAt", e.occurredAt))
                         }
+                        val inArr = JSONArray()
+                        dao.incomeList().forEach {
+                            inArr.put(JSONObject().put("day", it.epochDay).put("actual", it.actual).put("target", it.target ?: JSONObject.NULL))
+                        }
                         zip.write(JSONObject().put("version", 2).put("streets", arr)
-                            .put("customerTypes", ctArr).put("encounters", enArr).toString().toByteArray())
+                            .put("customerTypes", ctArr).put("encounters", enArr)
+                            .put("income", inArr).put("dailyTarget", dailyTarget.value).toString().toByteArray())
                         zip.closeEntry()
                     }
                 }
@@ -245,7 +307,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         val arr = json.getJSONArray("streets")
                         val existing = dao.list().filter { it.deletedAt == null }.associate { Triple(it.name, it.houseNumber, it.updatedAt) to it.id }.toMutableMap()
                         val streetIds = mutableMapOf<Long, Long>()   // id cũ trong file -> id mới trong máy
-                        var added = 0; var skipped = 0
+                        var added = 0; var skipped = 0; var videosSkipped = 0
                         for (i in 0 until arr.length()) {
                             val o = arr.getJSONObject(i)
                             val key = Triple(o.getString("name"), o.optString("houseNumber"), o.optLong("updatedAt"))
@@ -259,12 +321,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                     paths += saveStream(zip.getInputStream(e))
                                 }
                             }
+                            val vpaths = mutableListOf<String>()
+                            o.optJSONArray("videos")?.let { vids ->
+                                for (j in 0 until minOf(vids.length(), MAX_VIDEOS)) {
+                                    val e = zip.getEntry(vids.getString(j)) ?: continue
+                                    if (e.size > MAX_VIDEO_BYTES) { videosSkipped++; continue }
+                                    vpaths += saveVideoStream(zip.getInputStream(e))
+                                }
+                            }
                             val sid = dao.insert(Street(
                                 name = key.first, houseNumber = key.second, note = o.optString("note"), tags = o.optString("tags"),
                                 lat = if (o.isNull("lat")) null else o.getDouble("lat"),
                                 lng = if (o.isNull("lng")) null else o.getDouble("lng"),
                                 type = o.optString("type").ifBlank { "road" }, updatedAt = key.third))
                             dao.addImages(paths.map { StreetImage(streetId = sid, path = it) })
+                            dao.addVideos(vpaths.map { StreetVideo(streetId = sid, path = it) })
                             existing[key] = sid; streetIds[oldId] = sid; added++
                         }
                         // Loại khách: trùng tên + mức độ thì dùng lại loại có sẵn
@@ -292,8 +363,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             dao.insertEncounter(Encounter(customerTypeId = tid, streetId = sid, note = note, outcome = o.optInt("outcome"), occurredAt = at))
                             encAdded++
                         }
+                        // Thu nhập: ngày đã có dữ liệu trong máy thì giữ nguyên, chỉ thêm các ngày còn thiếu
+                        var incAdded = 0
+                        val ia = json.optJSONArray("income")
+                        if (ia != null) {
+                            val have = dao.incomeList().map { it.epochDay }.toSet()
+                            for (i in 0 until ia.length()) {
+                                val o = ia.getJSONObject(i)
+                                val d = o.getLong("day")
+                                if (d in have) continue
+                                dao.upsertIncome(IncomeDay(d, o.getLong("actual"), if (o.isNull("target")) null else o.getLong("target")))
+                                incAdded++
+                            }
+                        }
+                        if (json.has("dailyTarget")) setDailyTarget(json.getLong("dailyTarget"))
                         "Đã nhập $added ghi chú" + (if (skipped > 0) ", bỏ qua $skipped ghi chú trùng" else "") +
-                            (if (encAdded > 0) ", $encAdded lần gặp khách" else "")
+                            (if (encAdded > 0) ", $encAdded lần gặp khách" else "") +
+                            (if (incAdded > 0) ", $incAdded ngày thu nhập" else "") +
+                            (if (videosSkipped > 0) ", bỏ qua $videosSkipped video quá $MAX_VIDEO_MB MB" else "")
                     }
                 } finally { tmp.delete() }
             }.getOrElse { "Lỗi nhập dữ liệu: ${it.message}" }

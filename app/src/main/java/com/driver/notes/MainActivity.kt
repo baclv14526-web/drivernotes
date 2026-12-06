@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
                 else if (ce != null) CustomerEditScreen(vm, ce) { custEdit = null }
                 else if (ee != null) EncounterEditScreen(vm, ee) { encEdit = null }
                 else if (cur != null) EditScreen(vm, cur) { editId = null }
+                else if (tab == 2) IncomeScreen(vm, mode, onTheme, bar)
                 else if (tab == 1) CustomerScreen(vm, mode, onTheme, bar, custSub, { custSub = it }, { custEdit = it }, { encEdit = it }, { showStats = true })
                 else ListScreen(vm, mode, onTheme, { showTrash = true }, bar) { editId = it }
             }
@@ -89,6 +90,8 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
     val ctx = LocalContext.current
     var viewer by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
     viewer?.let { ImageViewer(it.first, it.second) { viewer = null } }
+    var player by remember { mutableStateOf<String?>(null) }
+    player?.let { VideoPlayerDialog(it) { player = null } }
     var more by remember { mutableStateOf(false) }
     val snack = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -223,10 +226,11 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
                                     (if (seen.size > 2) " +${seen.size - 2}" else ""),
                                     style = MaterialTheme.typography.labelMedium, color = worst.color, modifier = Modifier.padding(top = 4.dp))
                             }
-                            if (w.images.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 8.dp)) {
+                            if (w.images.isNotEmpty() || w.videos.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 8.dp)) {
                                 itemsIndexed(w.images) { i, im ->
                                     AsyncImage(im.path, null, Modifier.size(72.dp).clip(RoundedCornerShape(8.dp)).clickable { viewer = w.images.map { it.path } to i }, contentScale = ContentScale.Crop)
                                 }
+                                items(w.videos) { v -> VideoThumb(v.path, 72.dp) { player = v.path } }
                             }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 w.street.tagList().forEach { AssistChip({}, { Text("#$it") }) }
@@ -255,16 +259,33 @@ fun EditScreen(vm: MainViewModel, id: Long, close: () -> Unit) {
     val ctx = LocalContext.current
     val tags = remember { mutableStateListOf<String>() }
     val images = remember { mutableStateListOf<String>() }
+    val videos = remember { mutableStateListOf<String>() }
+    var player by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var initial by remember { mutableStateOf<String?>(null) }   // trạng thái ban đầu của form, để biết có thay đổi hay chưa
+    var askDiscard by remember { mutableStateOf(false) }
+    val snapshot = { listOf(type, name, house, note, tags.toList(), coord, images.toList(), videos.toList()).toString() }
     LaunchedEffect(id) {
+        if (id == 0L) initial = snapshot()
         if (id > 0) vm.load(id)?.let { w ->
             name = w.street.name; type = w.street.type; house = w.street.houseNumber; note = w.street.note
             val la = w.street.lat; val ln = w.street.lng
             if (la != null && ln != null) coord = String.format(Locale.US, "%.6f, %.6f", la, ln)
-            tags.addAll(w.street.tagList()); images.addAll(w.images.map { it.path })
+            tags.addAll(w.street.tagList()); images.addAll(w.images.map { it.path }); videos.addAll(w.videos.map { it.path })
         }
+        initial = snapshot()
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
         images.addAll(uris.map { it.toString() })
+    }
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_VIDEOS)) { uris ->
+        val room = MAX_VIDEOS - videos.size
+        val ok = uris.filter { u -> val sz = videoSize(ctx, u); sz == null || sz <= MAX_VIDEO_BYTES }
+        val msgs = mutableListOf<String>()
+        if (ok.size < uris.size) msgs += "${uris.size - ok.size} video vượt quá $MAX_VIDEO_MB MB nên bị bỏ qua"
+        if (ok.size > room) msgs += "Mỗi địa điểm tối đa $MAX_VIDEOS video, chỉ thêm $room video đầu"
+        if (msgs.isNotEmpty()) Toast.makeText(ctx, msgs.joinToString(". "), Toast.LENGTH_LONG).show()
+        videos.addAll(ok.take(room).map { it.toString() })
     }
     val locate = {
         locating = true
@@ -281,14 +302,41 @@ fun EditScreen(vm: MainViewModel, id: Long, close: () -> Unit) {
         if (r.values.any { it }) locate() else Toast.makeText(ctx, "Cần cấp quyền vị trí", Toast.LENGTH_SHORT).show()
     }
     val parsed = parseCoords(coord)
+    val save: (Boolean) -> Unit = { auto ->
+        saving = true
+        vm.save(id, type, name, house, note, tags, parsed?.first, parsed?.second, images, videos) {
+            if (auto) Toast.makeText(ctx, "Đã tự động lưu", Toast.LENGTH_SHORT).show()
+            close()
+        }
+    }
+    // Quay lại: không đổi gì -> thoát; có đổi và hợp lệ -> tự động lưu; chưa hợp lệ -> hỏi.
+    val goBack: () -> Unit = {
+        val init = initial
+        when {
+            saving -> {}
+            init == null || snapshot() == init -> close()
+            name.isNotBlank() && (coord.isBlank() || parsed != null) -> save(true)
+            else -> askDiscard = true
+        }
+    }
     viewer?.let { ImageViewer(it.first, it.second) { viewer = null } }
-    BackHandler(onBack = close)
+    player?.let { VideoPlayerDialog(it) { player = null } }
+    BackHandler(onBack = goBack)
+    if (askDiscard) AlertDialog(
+        onDismissRequest = { askDiscard = false },
+        title = { Text("Chưa thể tự động lưu") },
+        text = { Text(if (name.isBlank()) "Bạn chưa nhập tên nên ghi chú chưa được lưu. Thoát và bỏ các thay đổi?"
+                      else "Tọa độ GPS chưa hợp lệ nên ghi chú chưa được lưu. Thoát và bỏ các thay đổi?") },
+        confirmButton = { TextButton({ askDiscard = false; close() }) { Text("Thoát không lưu") } },
+        dismissButton = { TextButton({ askDiscard = false }) { Text("Ở lại sửa") } }
+    )
     Scaffold(topBar = { TopAppBar(
         title = { Text(if (id > 0) "Sửa ghi chú" else "Thêm địa điểm") },
-        navigationIcon = { IconButton(close) { Icon(Icons.Default.ArrowBack, null) } },
-        actions = { IconButton({ if (name.isNotBlank() && (coord.isBlank() || parsed != null)) vm.save(id, type, name, house, note, tags, parsed?.first, parsed?.second, images, close) }) { Icon(Icons.Default.Check, "Lưu") } }
+        navigationIcon = { IconButton(goBack) { Icon(Icons.Default.ArrowBack, null) } },
+        actions = { IconButton({ if (!saving && name.isNotBlank() && (coord.isBlank() || parsed != null)) save(false) }) { Icon(Icons.Default.Check, "Lưu") } }
     ) }) { pad ->
         Column(Modifier.padding(pad).padding(12.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
             Text("Loại", style = MaterialTheme.typography.titleSmall)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PlaceType.values().forEach { t ->
@@ -345,6 +393,22 @@ fun EditScreen(vm: MainViewModel, id: Long, close: () -> Unit) {
                     Box {
                         AsyncImage(p, null, Modifier.size(96.dp).clip(RoundedCornerShape(8.dp)).clickable { viewer = images.toList() to i }, contentScale = ContentScale.Crop)
                         IconButton({ images.remove(p) }, Modifier.align(Alignment.TopEnd).size(28.dp)) { Icon(Icons.Default.Cancel, "Bỏ ảnh") }
+                    }
+                }
+            }
+
+            Text("Video (${videos.size}/$MAX_VIDEOS) · tối đa $MAX_VIDEO_MB MB mỗi video", style = MaterialTheme.typography.titleSmall)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    OutlinedButton({
+                        if (videos.size >= MAX_VIDEOS) Toast.makeText(ctx, "Tối đa $MAX_VIDEOS video", Toast.LENGTH_SHORT).show()
+                        else videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                    }, Modifier.size(96.dp)) { Icon(Icons.Default.Videocam, "Thêm video") }
+                }
+                items(videos.toList()) { p ->
+                    Box {
+                        VideoThumb(p, 96.dp) { player = p }
+                        IconButton({ videos.remove(p) }, Modifier.align(Alignment.TopEnd).size(28.dp)) { Icon(Icons.Default.Cancel, "Bỏ video", tint = androidx.compose.ui.graphics.Color.White) }
                     }
                 }
             }
