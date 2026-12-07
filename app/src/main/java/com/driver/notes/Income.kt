@@ -173,6 +173,7 @@ fun IncomeScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, bottomB
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun IncomeDialog(day: Long, existing: IncomeDay?, default: Long, onSave: (Long, Long) -> Unit, onDelete: () -> Unit, onDismiss: () -> Unit) {
     var actual by remember { mutableStateOf((existing?.actual ?: 0L).let { if (it == 0L) "" else it.toString() }) }
@@ -185,8 +186,8 @@ private fun IncomeDialog(day: Long, existing: IncomeDay?, default: Long, onSave:
                 OutlinedTextField(actual, { actual = it.filter(Char::isDigit).take(12) }, Modifier.fillMaxWidth(), singleLine = true,
                     label = { Text("Thu nhập thực tế (đ)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     supportingText = { Text(money(actual.toLongOrNull() ?: 0L)) })
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(20_000L, 50_000L, 100_000L).forEach { v ->
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(10_000L, 20_000L, 30_000L, 50_000L, 100_000L).forEach { v ->
                         AssistChip({ actual = ((actual.toLongOrNull() ?: 0L) + v).toString() }, { Text("+${v / 1000}k") })
                     }
                 }
