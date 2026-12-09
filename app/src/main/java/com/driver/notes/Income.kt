@@ -1,6 +1,21 @@
 package com.driver.notes
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -59,6 +74,7 @@ fun IncomeScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, bottomB
     var offset by remember { mutableStateOf(0) }
     var editDay by remember { mutableStateOf<Long?>(null) }
     var showSettings by remember { mutableStateOf(false) }
+    var cumulative by remember { mutableStateOf(false) }   // biểu đồ tuần: false = theo ngày, true = cộng dồn
 
     val today = dayOf(System.currentTimeMillis())
     val (start, end) = periodRange(mode, offset, today)
@@ -145,8 +161,16 @@ fun IncomeScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, bottomB
                 }
             }
 
-            Text("Chi tiết từng ngày (bấm để sửa)", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 88.dp)) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(top = 12.dp, bottom = 88.dp)) {
+                if (mode == 1) item {
+                    WeekChart(
+                        start, today,
+                        (0..6).map { targetOf(start + it) },
+                        (0..6).map { i -> val d = start + i; if (d <= today) actualOf(d) else null },   // ngày chưa tới: chưa có số liệu
+                        cumulative
+                    ) { cumulative = it }
+                }
+                item { Text("Chi tiết từng ngày (bấm để sửa)", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp)) }
                 items(past.reversed(), key = { it }) { d ->
                     val entry = map[d]
                     val t = targetOf(d); val a = actualOf(d); val df = a - t
@@ -223,4 +247,95 @@ private fun TargetDialog(current: Long, onSave: (Long) -> Unit, onDismiss: () ->
         confirmButton = { TextButton({ onSave(v.toLongOrNull() ?: current) }) { Text("Lưu") } },
         dismissButton = { TextButton(onDismiss) { Text("Hủy") } }
     )
+}
+
+/** Chia trục tung thành các mốc "đẹp" (10k, 20k, 50k, 100k, ...). */
+private fun niceStep(raw: Double): Long =
+    listOf(10_000L, 20_000L, 50_000L, 100_000L, 200_000L, 500_000L, 1_000_000L, 2_000_000L, 5_000_000L, 10_000_000L)
+        .firstOrNull { it >= raw } ?: 10_000_000L
+
+private fun shortMoney(v: Long): String = when {
+    v == 0L -> "0"
+    v >= 1_000_000L -> if (v % 1_000_000L == 0L) "${v / 1_000_000L}tr" else String.format(Locale("vi"), "%.1ftr", v / 1_000_000.0)
+    else -> "${v / 1000}k"
+}
+
+/**
+ * Biểu đồ đường cho 1 tuần (Thứ Hai → Chủ nhật): đỏ = kỳ vọng, xanh = thực tế.
+ * expected: 7 giá trị; actual: 7 giá trị, null với ngày chưa tới (đường xanh dừng ở hôm nay).
+ */
+@Composable
+private fun WeekChart(start: Long, today: Long, expected: List<Long>, actual: List<Long?>, cumulative: Boolean, onMode: (Boolean) -> Unit) {
+    val exp: List<Long> = if (cumulative) expected.runningFold(0L) { a, b -> a + b }.drop(1) else expected
+    val act: List<Long?> = if (cumulative) {
+        var sum = 0L
+        actual.map { v -> if (v == null) null else { sum += v; sum } }
+    } else actual
+    val maxV = maxOf(exp.max(), act.filterNotNull().maxOrNull() ?: 0L, 1L)
+    val step = niceStep(maxV / 4.0)
+    val top = step * 4
+    val todayIdx = (today - start).toInt()
+    val measurer = rememberTextMeasurer()
+    val gridColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val bandColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+    val leftPad = 44.dp
+
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text("Biểu đồ tuần", style = MaterialTheme.typography.titleSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 4.dp)) {
+                FilterChip(!cumulative, { onMode(false) }, { Text("Theo ngày") })
+                FilterChip(cumulative, { onMode(true) }, { Text("Cộng dồn") })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(10.dp).background(SHORT_COLOR, CircleShape))
+                Spacer(Modifier.width(6.dp)); Text("Kỳ vọng", style = MaterialTheme.typography.labelMedium)
+                Spacer(Modifier.width(16.dp))
+                Box(Modifier.size(10.dp).background(OVER_COLOR, CircleShape))
+                Spacer(Modifier.width(6.dp)); Text("Thực tế", style = MaterialTheme.typography.labelMedium)
+            }
+            Canvas(Modifier.fillMaxWidth().height(180.dp).padding(top = 8.dp)) {
+                val lp = leftPad.toPx()
+                val topPad = 8.dp.toPx()
+                val plotH = size.height - topPad - 4.dp.toPx()
+                val colW = (size.width - lp) / 7f
+                fun yOf(v: Long) = topPad + plotH * (1f - v.toFloat() / top)
+                fun xOf(i: Int) = lp + colW * (i + 0.5f)
+
+                if (todayIdx in 0..6) drawRect(bandColor, Offset(lp + colW * todayIdx, topPad), Size(colW, plotH))
+                for (k in 0..4) {
+                    val v = step * k
+                    val y = yOf(v)
+                    drawLine(gridColor, Offset(lp, y), Offset(size.width, y), 1.dp.toPx())
+                    val layout = measurer.measure(AnnotatedString(shortMoney(v)), TextStyle(fontSize = 10.sp, color = labelColor))
+                    drawText(layout, topLeft = Offset(lp - layout.size.width - 6.dp.toPx(), y - layout.size.height / 2f))
+                }
+                fun series(values: List<Long?>, color: androidx.compose.ui.graphics.Color) {
+                    val path = Path()
+                    var started = false
+                    values.forEachIndexed { i, v ->
+                        if (v != null) {
+                            if (!started) { path.moveTo(xOf(i), yOf(v)); started = true } else path.lineTo(xOf(i), yOf(v))
+                        }
+                    }
+                    drawPath(path, color, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    values.forEachIndexed { i, v -> if (v != null) drawCircle(color, 4.5.dp.toPx(), Offset(xOf(i), yOf(v))) }
+                }
+                series(exp, SHORT_COLOR)
+                series(act, OVER_COLOR)
+            }
+            Row(Modifier.padding(start = leftPad)) {
+                for (i in 0..6) {
+                    Text(
+                        WEEKDAYS_SHORT[i] + "\n" + fmtDay(start + i, "dd/MM"),
+                        Modifier.weight(1f), textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (i == todayIdx) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (i == todayIdx) FontWeight.Bold else FontWeight.Normal
+                    )
+                }
+            }
+        }
+    }
 }
