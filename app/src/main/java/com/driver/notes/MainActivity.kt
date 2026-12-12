@@ -233,7 +233,17 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
                                 items(w.videos) { v -> VideoThumb(v.path, 72.dp) { player = v.path } }
                             }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                w.street.tagList().forEach { AssistChip({}, { Text("#$it") }) }
+                                w.street.tagList().forEach {
+                                    AssistChip(
+                                        onClick = {},
+                                        label = { Text("#$it") },
+                                        colors = AssistChipDefaults.assistChipColors(
+                                            containerColor = androidx.compose.ui.graphics.Color(0xFFC62828),   // nền đỏ cho hashtag
+                                            labelColor = androidx.compose.ui.graphics.Color.White
+                                        ),
+                                        border = null
+                                    )
+                                }
                             }
                         }
                     }
