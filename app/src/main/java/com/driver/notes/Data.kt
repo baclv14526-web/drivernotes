@@ -38,6 +38,10 @@ data class Encounter(
 @Entity
 data class IncomeDay(@PrimaryKey val epochDay: Long, val actual: Long, val target: Long? = null)
 
+/** Mỗi lần thêm/bớt tiền trong ngày, dùng để vẽ đồ thị theo giờ. occurredAt = null: số tiền có từ trước, không rõ giờ. */
+@Entity(indices = [Index("epochDay")])
+data class IncomeEntry(@PrimaryKey(autoGenerate = true) val id: Long = 0, val epochDay: Long, val occurredAt: Long? = null, val amount: Long)
+
 @Entity
 data class Street(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -92,6 +96,14 @@ interface StreetDao {
     @Update suspend fun updateEncounter(e: Encounter)
     @Delete suspend fun deleteEncounter(e: Encounter)
     @Query("SELECT * FROM IncomeDay") fun incomeDays(): Flow<List<IncomeDay>>
+    @Query("SELECT * FROM IncomeDay WHERE epochDay=:d") suspend fun incomeDay(d: Long): IncomeDay?
+    @Query("SELECT * FROM IncomeEntry") fun incomeEntries(): Flow<List<IncomeEntry>>
+    @Query("SELECT * FROM IncomeEntry") suspend fun incomeEntryList(): List<IncomeEntry>
+    @Query("SELECT * FROM IncomeEntry WHERE id=:id") suspend fun incomeEntry(id: Long): IncomeEntry?
+    @Query("SELECT COUNT(*) FROM IncomeEntry WHERE epochDay=:d") suspend fun entryCount(d: Long): Int
+    @Insert suspend fun insertEntry(e: IncomeEntry): Long
+    @Delete suspend fun deleteEntry(e: IncomeEntry)
+    @Query("DELETE FROM IncomeEntry WHERE epochDay=:d") suspend fun deleteEntriesOf(d: Long)
     @Query("SELECT * FROM IncomeDay") suspend fun incomeList(): List<IncomeDay>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertIncome(d: IncomeDay)
     @Query("DELETE FROM IncomeDay WHERE epochDay=:day") suspend fun deleteIncome(day: Long)
@@ -150,13 +162,20 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
     }
 }
 
-@Database(entities = [Street::class, StreetImage::class, CustomerType::class, Encounter::class, StreetVideo::class, IncomeDay::class], version = 8, exportSchema = false)
+val MIGRATION_8_9 = object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS `IncomeEntry` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `epochDay` INTEGER NOT NULL, `occurredAt` INTEGER, `amount` INTEGER NOT NULL)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_IncomeEntry_epochDay` ON `IncomeEntry` (`epochDay`)")
+    }
+}
+
+@Database(entities = [Street::class, StreetImage::class, CustomerType::class, Encounter::class, StreetVideo::class, IncomeDay::class, IncomeEntry::class], version = 9, exportSchema = false)
 abstract class AppDb : RoomDatabase() {
     abstract fun dao(): StreetDao
     companion object {
         @Volatile private var inst: AppDb? = null
         fun get(c: Context) = inst ?: synchronized(this) {
-            inst ?: Room.databaseBuilder(c.applicationContext, AppDb::class.java, "notes.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build().also { inst = it }
+            inst ?: Room.databaseBuilder(c.applicationContext, AppDb::class.java, "notes.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9).build().also { inst = it }
         }
     }
 }

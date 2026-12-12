@@ -56,8 +56,44 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val incomeDays: StateFlow<List<IncomeDay>> =
         dao.incomeDays().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    fun saveIncome(day: Long, actual: Long, target: Long) = viewModelScope.launch { dao.upsertIncome(IncomeDay(day, actual, target)) }
-    fun deleteIncome(day: Long) = viewModelScope.launch { dao.deleteIncome(day) }
+
+    val incomeEntries: StateFlow<List<IncomeEntry>> =
+        dao.incomeEntries().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Đặt tổng thu nhập của một ngày; phần chênh lệch được ghi thành một lần (kèm giờ nếu là hôm nay) để vẽ đồ thị. Trả về id lần ghi vừa tạo. */
+    private suspend fun applyIncome(day: Long, newActual: Long, target: Long?): Long? {
+        val cur = dao.incomeDay(day)
+        val old = cur?.actual ?: 0L
+        val delta = newActual - old
+        var entryId: Long? = null
+        if (delta != 0L) {
+            // số tiền có từ trước khi có tính năng đồ thị: giữ lại làm mức xuất phát, không rõ giờ
+            if (old > 0 && dao.entryCount(day) == 0) dao.insertEntry(IncomeEntry(epochDay = day, occurredAt = null, amount = old))
+            val now = System.currentTimeMillis()
+            entryId = dao.insertEntry(IncomeEntry(epochDay = day, occurredAt = if (day == dayOf(now)) now else null, amount = delta))
+        }
+        dao.upsertIncome(IncomeDay(day, newActual, target ?: cur?.target ?: dailyTarget.value))
+        return entryId
+    }
+
+    fun saveIncome(day: Long, actual: Long, target: Long) = viewModelScope.launch { applyIncome(day, actual, target) }
+
+    /** Cộng nhanh vào hôm nay và ghi lại giờ; trả về id lần ghi để hoàn tác. */
+    fun addIncome(amount: Long, onDone: (Long) -> Unit) = viewModelScope.launch {
+        val day = dayOf(System.currentTimeMillis())
+        applyIncome(day, (dao.incomeDay(day)?.actual ?: 0L) + amount, null)?.let(onDone)
+    }
+
+    fun removeEntry(e: IncomeEntry) = viewModelScope.launch { adjustEntry(e, -e.amount, delete = true) }
+    fun restoreEntry(e: IncomeEntry) = viewModelScope.launch { adjustEntry(e, e.amount, delete = false) }
+    fun removeEntryById(id: Long) = viewModelScope.launch { dao.incomeEntry(id)?.let { adjustEntry(it, -it.amount, delete = true) } }
+    private suspend fun adjustEntry(e: IncomeEntry, change: Long, delete: Boolean) {
+        if (delete) dao.deleteEntry(e) else dao.insertEntry(e)
+        val cur = dao.incomeDay(e.epochDay)
+        dao.upsertIncome(IncomeDay(e.epochDay, (cur?.actual ?: 0L) + change, cur?.target ?: dailyTarget.value))
+    }
+
+    fun deleteIncome(day: Long) = viewModelScope.launch { dao.deleteIncome(day); dao.deleteEntriesOf(day) }
     val query = MutableStateFlow("")
     val sort = MutableStateFlow(Sort.NEWEST)
     val tagFilter = MutableStateFlow<Set<String>>(emptySet())
@@ -281,9 +317,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         dao.incomeList().forEach {
                             inArr.put(JSONObject().put("day", it.epochDay).put("actual", it.actual).put("target", it.target ?: JSONObject.NULL))
                         }
+                        val ieArr = JSONArray()
+                        dao.incomeEntryList().forEach {
+                            ieArr.put(JSONObject().put("day", it.epochDay).put("at", it.occurredAt ?: JSONObject.NULL).put("amount", it.amount))
+                        }
                         zip.write(JSONObject().put("version", 2).put("streets", arr)
                             .put("customerTypes", ctArr).put("encounters", enArr)
-                            .put("income", inArr).put("dailyTarget", dailyTarget.value).toString().toByteArray())
+                            .put("income", inArr).put("incomeEntries", ieArr).put("dailyTarget", dailyTarget.value).toString().toByteArray())
                         zip.closeEntry()
                     }
                 }
@@ -368,11 +408,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         val ia = json.optJSONArray("income")
                         if (ia != null) {
                             val have = dao.incomeList().map { it.epochDay }.toSet()
+                            val ieArr = json.optJSONArray("incomeEntries")
+                            val byDay = mutableMapOf<Long, MutableList<JSONObject>>()
+                            if (ieArr != null) for (k in 0 until ieArr.length()) {
+                                val eo = ieArr.getJSONObject(k)
+                                byDay.getOrPut(eo.getLong("day")) { mutableListOf() }.add(eo)
+                            }
                             for (i in 0 until ia.length()) {
                                 val o = ia.getJSONObject(i)
                                 val d = o.getLong("day")
                                 if (d in have) continue
                                 dao.upsertIncome(IncomeDay(d, o.getLong("actual"), if (o.isNull("target")) null else o.getLong("target")))
+                                byDay[d]?.forEach { eo ->
+                                    dao.insertEntry(IncomeEntry(epochDay = d, occurredAt = if (eo.isNull("at")) null else eo.getLong("at"), amount = eo.getLong("amount")))
+                                }
                                 incAdded++
                             }
                         }

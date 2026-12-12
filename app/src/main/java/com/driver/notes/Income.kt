@@ -39,6 +39,9 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlinx.coroutines.launch
 
 private val UTC: TimeZone = TimeZone.getTimeZone("UTC")
 private val WEEKDAYS = listOf("Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ nhật")
@@ -71,10 +74,14 @@ private fun periodRange(mode: Int, offset: Int, today: Long): Pair<Long, Long> =
 fun IncomeScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, bottomBar: @Composable () -> Unit) {
     val days by vm.incomeDays.collectAsStateWithLifecycle()
     val default by vm.dailyTarget.collectAsStateWithLifecycle()
+    val entries by vm.incomeEntries.collectAsStateWithLifecycle()
     var mode by remember { mutableStateOf(0) }
     var offset by remember { mutableStateOf(0) }
     var editDay by remember { mutableStateOf<Long?>(null) }
     var showSettings by remember { mutableStateOf(false) }
+    var dayCumulative by remember { mutableStateOf(true) }   // biểu đồ ngày: true = cộng dồn, false = từng lần
+    val snack = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
     var cumulative by remember { mutableStateOf(false) }   // biểu đồ tuần: false = theo ngày, true = cộng dồn
 
     val today = dayOf(System.currentTimeMillis())
@@ -105,6 +112,7 @@ fun IncomeScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, bottomB
     val scope = listOf("ngày", "tuần", "tháng")[mode]
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snack) },
         topBar = {
             Column {
                 TopAppBar(title = { Text("Thu nhập") }, actions = {
@@ -163,6 +171,29 @@ fun IncomeScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, bottomB
             }
 
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(top = 12.dp, bottom = 88.dp)) {
+                if (mode == 0) {
+                    val dayEntries = entries.filter { it.epochDay == start }
+                    if (start == today) item {
+                        QuickAddCard { v ->
+                            vm.addIncome(v) { id ->
+                                scope.launch {
+                                    val r = snack.showSnackbar("Đã cộng ${money(v)}", actionLabel = "Hoàn tác", duration = SnackbarDuration.Long)
+                                    if (r == SnackbarResult.ActionPerformed) vm.removeEntryById(id)
+                                }
+                            }
+                        }
+                    }
+                    item { DayChart(dayEntries, dayCumulative) { dayCumulative = it } }
+                    if (dayEntries.isNotEmpty()) item {
+                        EntryList(dayEntries) { e ->
+                            vm.removeEntry(e)
+                            scope.launch {
+                                val r = snack.showSnackbar("Đã xóa một lần ghi", actionLabel = "Hoàn tác", duration = SnackbarDuration.Long)
+                                if (r == SnackbarResult.ActionPerformed) vm.restoreEntry(e)
+                            }
+                        }
+                    }
+                }
                 if (mode == 1) item {
                     WeekChart(
                         start, today,
@@ -458,6 +489,125 @@ private fun MonthChart(weeks: List<WeekStat>, today: Long) {
                             else -> Text("Đạt kỳ vọng", style = MaterialTheme.typography.labelMedium, color = OVER_COLOR)
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+private fun minutesOfDay(ms: Long): Int {
+    val c = Calendar.getInstance().apply { timeInMillis = ms }
+    return c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
+}
+
+/** Các nút cộng nhanh cho hôm nay: bấm một lần là ghi tiền kèm giờ hiện tại. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QuickAddCard(onAdd: (Long) -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text("Thêm nhanh (app tự ghi lại giờ)", style = MaterialTheme.typography.titleSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(10_000L, 20_000L, 30_000L, 50_000L, 100_000L).forEach { v ->
+                    AssistChip({ onAdd(v) }, { Text("+${v / 1000}k") })
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Đồ thị thu nhập trong ngày: trục ngang là giờ, trục dọc là số tiền, chỉ một đường xanh.
+ * cumulative = true: tổng tiền tại từng thời điểm; false: số tiền của từng lần ghi.
+ */
+@Composable
+private fun DayChart(entries: List<IncomeEntry>, cumulative: Boolean, onMode: (Boolean) -> Unit) {
+    val timed = entries.filter { it.occurredAt != null }.sortedBy { it.occurredAt }
+    val baseline = entries.filter { it.occurredAt == null }.sumOf { it.amount }   // số tiền có từ trước, không rõ giờ
+    val measurer = rememberTextMeasurer()
+    val gridColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val leftPad = 44.dp
+
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text("Biểu đồ thu nhập trong ngày", style = MaterialTheme.typography.titleSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 4.dp)) {
+                FilterChip(cumulative, { onMode(true) }, { Text("Cộng dồn") })
+                FilterChip(!cumulative, { onMode(false) }, { Text("Từng lần") })
+            }
+            if (timed.isEmpty()) {
+                Text("Chưa có giờ ghi cho ngày này. Từ nay, mỗi lần bạn thêm tiền (nút +10k… hoặc “Nhập thu nhập”), app sẽ ghi lại giờ để vẽ đồ thị.",
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 8.dp))
+                return@Column
+            }
+            var cum = baseline
+            val pts: List<Pair<Float, Long>> = timed.map { e -> cum += e.amount; (minutesOfDay(e.occurredAt!!) / 60f) to (if (cumulative) cum else e.amount) }
+            val xMin = minOf(6f, floor(pts.first().first)).coerceAtLeast(0f)
+            val xMax = maxOf(22f, ceil(pts.last().first)).coerceAtMost(24f)
+            val line = if (cumulative) listOf(xMin to baseline) + pts else pts
+            val lo = minOf(0L, line.minOf { it.second })
+            val hi = maxOf(1L, line.maxOf { it.second })
+            val step = niceStep((hi - lo) / 4.0)
+            val loT = Math.floorDiv(lo, step) * step
+            val n = maxOf(1, ceil((hi - loT).toDouble() / step).toInt())
+            val topT = loT + n * step
+            val tick = if (xMax - xMin <= 12f) 2f else 4f
+
+            Canvas(Modifier.fillMaxWidth().height(220.dp).padding(top = 4.dp)) {
+                val lp = leftPad.toPx()
+                val rp = 12.dp.toPx()
+                val topPad = 16.dp.toPx()
+                val botPad = 20.dp.toPx()
+                val plotW = size.width - lp - rp
+                val plotH = size.height - topPad - botPad
+                fun xOf(h: Float) = lp + plotW * (h - xMin) / (xMax - xMin)
+                fun yOf(v: Long) = topPad + plotH * (1f - (v - loT).toFloat() / (topT - loT))
+
+                for (k in 0..n) {
+                    val v = loT + step * k
+                    val y = yOf(v)
+                    drawLine(if (v == 0L) labelColor.copy(alpha = 0.5f) else gridColor, Offset(lp, y), Offset(size.width - rp, y), 1.dp.toPx())
+                    val layout = measurer.measure(AnnotatedString(shortMoney(v)), TextStyle(fontSize = 10.sp, color = labelColor))
+                    drawText(layout, topLeft = Offset(lp - layout.size.width - 6.dp.toPx(), y - layout.size.height / 2f))
+                }
+                var h = ceil(xMin / tick) * tick
+                while (h <= xMax) {
+                    val x = xOf(h)
+                    drawLine(gridColor, Offset(x, topPad), Offset(x, topPad + plotH), 1.dp.toPx())
+                    val layout = measurer.measure(AnnotatedString("${h.toInt()}h"), TextStyle(fontSize = 10.sp, color = labelColor))
+                    drawText(layout, topLeft = Offset(x - layout.size.width / 2f, topPad + plotH + 3.dp.toPx()))
+                    h += tick
+                }
+                val path = Path()
+                line.forEachIndexed { i, (hx, v) -> if (i == 0) path.moveTo(xOf(hx), yOf(v)) else path.lineTo(xOf(hx), yOf(v)) }
+                drawPath(path, OVER_COLOR, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                pts.forEach { (hx, v) -> drawCircle(OVER_COLOR, 4.5.dp.toPx(), Offset(xOf(hx), yOf(v))) }
+
+                val (lx, lv) = pts.last()
+                val lay = measurer.measure(AnnotatedString(shortMoney(lv)), TextStyle(fontSize = 10.sp, color = labelColor))
+                drawText(lay, topLeft = Offset(
+                    (xOf(lx) - lay.size.width / 2f).coerceIn(lp, size.width - rp - lay.size.width),
+                    (yOf(lv) - lay.size.height - 6.dp.toPx()).coerceAtLeast(0f)))
+            }
+        }
+    }
+}
+
+/** Danh sách các lần ghi trong ngày; xóa một lần sẽ trừ lại khỏi tổng. */
+@Composable
+private fun EntryList(entries: List<IncomeEntry>, onDelete: (IncomeEntry) -> Unit) {
+    val sorted = entries.sortedWith(compareBy<IncomeEntry>({ it.occurredAt ?: Long.MIN_VALUE }, { it.id }))
+    val fmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text("Các lần ghi trong ngày (${sorted.size})", style = MaterialTheme.typography.titleSmall)
+            sorted.forEach { e ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(e.occurredAt?.let { fmt.format(Date(it)) } ?: "Trước đó", Modifier.width(72.dp), style = MaterialTheme.typography.labelMedium)
+                    Text((if (e.amount > 0) "+" else "") + money(e.amount), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                        color = if (e.amount < 0) SHORT_COLOR else OVER_COLOR)
+                    IconButton({ onDelete(e) }) { Icon(Icons.Default.Delete, "Xóa lần ghi này") }
                 }
             }
         }
