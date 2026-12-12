@@ -1,6 +1,13 @@
 package com.driver.notes
 
 import android.Manifest
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.activity.enableEdgeToEdge
 import android.annotation.SuppressLint
@@ -93,6 +100,9 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
     var player by remember { mutableStateOf<String?>(null) }
     player?.let { VideoPlayerDialog(it) { player = null } }
     var more by remember { mutableStateOf(false) }
+    val searchFocus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(Unit) { delay(150); runCatching { searchFocus.requestFocus() } }   // tự động đặt con trỏ vào ô tìm kiếm
     val snack = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var toDelete by remember { mutableStateOf<StreetWithImages?>(null) }
@@ -169,10 +179,27 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
         floatingActionButton = { FloatingActionButton({ open(0) }) { Icon(Icons.Default.Add, "Thêm") } }
     ) { pad ->
         Column(Modifier.padding(pad).padding(horizontal = 12.dp)) {
-            OutlinedTextField(q, { vm.query.value = it }, Modifier.fillMaxWidth(), singleLine = true,
-                placeholder = { Text("Tìm tên đường, số nhà, ghi chú, hashtag…") },
-                leadingIcon = { Icon(Icons.Default.Search, null) },
-                trailingIcon = { if (q.isNotEmpty()) IconButton({ vm.query.value = "" }) { Icon(Icons.Default.Close, null) } })
+            OutlinedTextField(
+                value = q,
+                onValueChange = { vm.query.value = it },
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp).focusRequester(searchFocus),
+                singleLine = true,
+                shape = RoundedCornerShape(28.dp),   // bo tròn dạng viên thuốc
+                textStyle = MaterialTheme.typography.bodyLarge,
+                placeholder = { Text("Tìm đường, địa điểm, hashtag…", maxLines = 1) },
+                leadingIcon = { Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.primary) },
+                trailingIcon = {
+                    if (q.isNotEmpty()) IconButton({ vm.query.value = "" }) { Icon(Icons.Default.Close, "Xóa tìm kiếm") }
+                },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,   // không viền khi chưa chọn
+                    focusedBorderColor = MaterialTheme.colorScheme.primary
+                ),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() })   // bấm Tìm trên bàn phím: ẩn bàn phím
+            )
             val filtering = q.isNotEmpty() || typeF != null || tagSel.isNotEmpty()
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Tổng cộng ${ui.total} ghi chú · đang hiển thị ${items.size}", style = MaterialTheme.typography.labelMedium)
