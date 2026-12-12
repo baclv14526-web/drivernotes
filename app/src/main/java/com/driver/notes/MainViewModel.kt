@@ -25,7 +25,8 @@ data class ListUi(
     val total: Int = 0,                                   // tổng số ghi chú (không tính thùng rác)
     val allInScope: Int = 0,                              // số ghi chú khớp tìm kiếm + hashtag (trước khi lọc loại)
     val typeCounts: Map<String, Int> = emptyMap(),        // đếm theo loại
-    val tagCounts: List<Pair<String, Int>> = emptyList()  // đếm theo hashtag, nhiều nhất lên đầu
+    val tagCounts: List<Pair<String, Int>> = emptyList(), // đếm theo hashtag, nhiều nhất lên đầu
+    val sortKey: Pair<Sort, Pair<Double, Double>?> = Sort.NEWEST to null   // kiểu sắp xếp (và vị trí GPS nếu "Gần tôi nhất") mà danh sách items đang áp dụng
 )
 
 const val MAX_VIDEOS = 5
@@ -135,7 +136,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 total = live.size,
                 allInScope = byTags.size,
                 typeCounts = byTags.groupingBy { it.street.type }.eachCount(),
-                tagCounts = tagCounts
+                tagCounts = tagCounts,
+                sortKey = f.sort to (if (f.sort == Sort.NEAR) f.loc else null)
             )
         }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ListUi())
 

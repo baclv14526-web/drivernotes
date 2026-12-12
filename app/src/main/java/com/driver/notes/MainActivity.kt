@@ -100,9 +100,10 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
     var player by remember { mutableStateOf<String?>(null) }
     player?.let { VideoPlayerDialog(it) { player = null } }
     var more by remember { mutableStateOf(false) }
-    val searchFocus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
-    LaunchedEffect(Unit) { delay(150); runCatching { searchFocus.requestFocus() } }   // tự động đặt con trỏ vào ô tìm kiếm
+    val listState = rememberLazyListState()
+    // Mỗi khi đổi cách sắp xếp (hoặc làm mới vị trí GPS ở "Gần tôi nhất"), cuộn về kết quả đầu tiên của danh sách đã sắp xếp
+    LaunchedEffect(ui.sortKey) { listState.animateScrollToItem(0) }
     val snack = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var toDelete by remember { mutableStateOf<StreetWithImages?>(null) }
@@ -182,7 +183,7 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
             OutlinedTextField(
                 value = q,
                 onValueChange = { vm.query.value = it },
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp).focusRequester(searchFocus),
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
                 singleLine = true,
                 shape = RoundedCornerShape(28.dp),   // bo tròn dạng viên thuốc
                 textStyle = MaterialTheme.typography.bodyLarge,
@@ -218,7 +219,7 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
                 }
             }
             if (items.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.Center) { Text(if (filtering) "Không có kết quả phù hợp" else "Chưa có ghi chú nào") }
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 80.dp)) {
+            LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 80.dp)) {
                 items(items, key = { it.street.id }) { w ->
                     Card(Modifier.fillMaxWidth().clickable { open(w.street.id) }) {
                         Column(Modifier.padding(12.dp)) {
