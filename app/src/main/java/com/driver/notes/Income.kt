@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
@@ -170,6 +171,9 @@ fun IncomeScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, bottomB
                         cumulative
                     ) { cumulative = it }
                 }
+                if (mode == 2) item {
+                    MonthChart(buildWeeks(start, end, today, { targetOf(it) }, { actualOf(it) }), today)
+                }
                 item { Text("Chi tiết từng ngày (bấm để sửa)", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp)) }
                 items(past.reversed(), key = { it }) { d ->
                     val entry = map[d]
@@ -334,6 +338,126 @@ private fun WeekChart(start: Long, today: Long, expected: List<Long>, actual: Li
                         color = if (i == todayIdx) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = if (i == todayIdx) FontWeight.Bold else FontWeight.Normal
                     )
+                }
+            }
+        }
+    }
+}
+
+/** Một tuần (T2–CN) nằm trong tháng; tuần đầu/cuối của tháng có thể ngắn hơn 7 ngày. */
+private data class WeekStat(
+    val no: Int, val s: Long, val e: Long,
+    val expected: Long,          // kỳ vọng cả tuần (kể cả ngày chưa tới)
+    val expectedToDate: Long,    // kỳ vọng các ngày đã qua đến hôm nay
+    val actual: Long?            // thực tế; null nếu tuần chưa bắt đầu
+)
+
+private fun buildWeeks(start: Long, end: Long, today: Long, target: (Long) -> Long, actual: (Long) -> Long): List<WeekStat> {
+    val out = mutableListOf<WeekStat>()
+    var s = start
+    var no = 1
+    while (s <= end) {
+        val e = minOf(s + (6 - mondayIndex(s)), end)   // đến Chủ nhật hoặc hết tháng
+        val upTo = minOf(e, today)
+        out += WeekStat(
+            no++, s, e,
+            (s..e).sumOf { target(it) },
+            if (s <= today) (s..upTo).sumOf { target(it) } else 0L,
+            if (s <= today) (s..upTo).sumOf { actual(it) } else null
+        )
+        s = e + 1
+    }
+    return out
+}
+
+private fun rangeLabel(s: Long, e: Long): String =
+    if (s == e) "${fmtDay(s, "d")}/${fmtDay(s, "MM")}" else "${fmtDay(s, "d")}–${fmtDay(e, "d")}/${fmtDay(e, "MM")}"
+
+/** Biểu đồ cột các tuần trong tháng: mỗi tuần 2 cột, đỏ = kỳ vọng cả tuần, xanh = thực tế. */
+@Composable
+private fun MonthChart(weeks: List<WeekStat>, today: Long) {
+    val maxV = maxOf(weeks.maxOf { it.expected }, weeks.maxOf { it.actual ?: 0L }, 1L)
+    val step = niceStep(maxV / 4.0)
+    val top = step * 4
+    val measurer = rememberTextMeasurer()
+    val gridColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val bandColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+    val leftPad = 44.dp
+
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text("Biểu đồ các tuần trong tháng", style = MaterialTheme.typography.titleSmall)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+                Box(Modifier.size(10.dp).background(SHORT_COLOR, CircleShape))
+                Spacer(Modifier.width(6.dp)); Text("Kỳ vọng cả tuần", style = MaterialTheme.typography.labelMedium)
+                Spacer(Modifier.width(16.dp))
+                Box(Modifier.size(10.dp).background(OVER_COLOR, CircleShape))
+                Spacer(Modifier.width(6.dp)); Text("Thực tế", style = MaterialTheme.typography.labelMedium)
+            }
+            Canvas(Modifier.fillMaxWidth().height(200.dp).padding(top = 4.dp)) {
+                val lp = leftPad.toPx()
+                val topPad = 16.dp.toPx()                       // chừa chỗ cho số trên đầu cột
+                val plotH = size.height - topPad - 4.dp.toPx()
+                val colW = (size.width - lp) / weeks.size
+                fun yOf(v: Long) = topPad + plotH * (1f - v.toFloat() / top)
+
+                for (k in 0..4) {
+                    val v = step * k
+                    val y = yOf(v)
+                    drawLine(gridColor, Offset(lp, y), Offset(size.width, y), 1.dp.toPx())
+                    val layout = measurer.measure(AnnotatedString(shortMoney(v)), TextStyle(fontSize = 10.sp, color = labelColor))
+                    drawText(layout, topLeft = Offset(lp - layout.size.width - 6.dp.toPx(), y - layout.size.height / 2f))
+                }
+                weeks.forEachIndexed { i, w ->
+                    if (today in w.s..w.e) drawRect(bandColor, Offset(lp + colW * i, topPad), Size(colW, plotH))
+                    val cx = lp + colW * (i + 0.5f)
+                    val bw = minOf(colW * 0.34f, 26.dp.toPx())
+                    val gap = 1.dp.toPx()
+                    fun bar(v: Long, left: Float, color: Color) {
+                        val y = yOf(v)
+                        drawRoundRect(color, Offset(left, y), Size(bw, topPad + plotH - y), CornerRadius(3.dp.toPx()))
+                    }
+                    bar(w.expected, cx - bw - gap, SHORT_COLOR)
+                    val a = w.actual
+                    if (a != null) {
+                        bar(a, cx + gap, OVER_COLOR)
+                        val layout = measurer.measure(AnnotatedString(shortMoney(a)), TextStyle(fontSize = 9.sp, color = labelColor))
+                        drawText(layout, topLeft = Offset(cx + gap + bw / 2f - layout.size.width / 2f, (yOf(a) - layout.size.height - 2.dp.toPx()).coerceAtLeast(0f)))
+                    }
+                }
+            }
+            Row(Modifier.padding(start = leftPad)) {
+                weeks.forEach { w ->
+                    val current = today in w.s..w.e
+                    Text(
+                        "Tuần ${w.no}\n" + if (w.s == w.e) fmtDay(w.s, "d") else "${fmtDay(w.s, "d")}–${fmtDay(w.e, "d")}",
+                        Modifier.weight(1f), textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (current) FontWeight.Bold else FontWeight.Normal
+                    )
+                }
+            }
+
+            Text("Thiếu / dư so với kỳ vọng, tính đến hôm nay", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
+            weeks.forEach { w ->
+                val a = w.actual
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Tuần ${w.no} · ${rangeLabel(w.s, w.e)}", style = MaterialTheme.typography.titleSmall)
+                        Text(if (a == null) "Kỳ vọng ${money(w.expected)}" else "Thực tế ${money(a)} · Kỳ vọng tuần ${money(w.expected)}",
+                            style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (a == null) Text("Chưa tới", style = MaterialTheme.typography.labelMedium)
+                    else {
+                        val d = a - w.expectedToDate
+                        when {
+                            d < 0 -> Text("Thiếu ${money(-d)}", style = MaterialTheme.typography.labelMedium, color = SHORT_COLOR)
+                            d > 0 -> Text("Dư ${money(d)}", style = MaterialTheme.typography.labelMedium, color = OVER_COLOR)
+                            else -> Text("Đạt kỳ vọng", style = MaterialTheme.typography.labelMedium, color = OVER_COLOR)
+                        }
+                    }
                 }
             }
         }
