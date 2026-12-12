@@ -35,7 +35,7 @@ const val MAX_VIDEO_BYTES = MAX_VIDEO_MB * 1024 * 1024
 const val TRASH_DAYS = 30L
 const val DAY_MS = 24L * 60 * 60 * 1000
 
-enum class Sort(val label: String) { NEWEST("Mới nhất"), NAME("Tên A→Z"), TYPE("Loại"), NEAR("Gần tôi nhất") }
+enum class Sort(val label: String) { NEWEST("Mới nhất"), NAME("Tên A→Z"), TYPE("Loại"), MEDIA("Có ảnh/video"), NEAR("Gần tôi nhất") }
 
 val PRESET_TAGS = listOf("Đang sửa chữa", "Hỏng đèn giao thông", "Tắc đường", "Ngập nước",
     "Cấm đường", "Đường một chiều", "Đường hẹp", "Cấm rẽ trái", "Cấm rẽ phải",
@@ -112,6 +112,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 Sort.NEWEST -> compareByDescending { it.street.updatedAt }
                 Sort.NAME -> compareBy { it.street.name.fold() }
                 Sort.TYPE -> compareBy<StreetWithImages>({ PlaceType.fromKey(it.street.type).ordinal }, { it.street.name.fold() })
+                // Có ảnh hoặc video lên trước, chưa có thì xếp sau; trong mỗi nhóm thì ghi chú mới nhất trước
+                Sort.MEDIA -> compareByDescending<StreetWithImages> { it.images.isNotEmpty() || it.videos.isNotEmpty() }
+                    .thenByDescending { it.street.updatedAt }
                 Sort.NEAR -> {
                     val l = f.loc
                     if (l == null) compareBy { it.street.name.fold() }
