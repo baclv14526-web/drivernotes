@@ -81,7 +81,7 @@ fun IncomeScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, bottomB
     var showSettings by remember { mutableStateOf(false) }
     var dayCumulative by remember { mutableStateOf(true) }   // biểu đồ ngày: true = cộng dồn, false = từng lần
     val snack = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
+    val uiScope = rememberCoroutineScope()
     var cumulative by remember { mutableStateOf(false) }   // biểu đồ tuần: false = theo ngày, true = cộng dồn
 
     val today = dayOf(System.currentTimeMillis())
@@ -176,7 +176,7 @@ fun IncomeScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, bottomB
                     if (start == today) item {
                         QuickAddCard { v ->
                             vm.addIncome(v) { id ->
-                                scope.launch {
+                                uiScope.launch {
                                     val r = snack.showSnackbar("Đã cộng ${money(v)}", actionLabel = "Hoàn tác", duration = SnackbarDuration.Long)
                                     if (r == SnackbarResult.ActionPerformed) vm.removeEntryById(id)
                                 }
@@ -187,7 +187,7 @@ fun IncomeScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, bottomB
                     if (dayEntries.isNotEmpty()) item {
                         EntryList(dayEntries) { e ->
                             vm.removeEntry(e)
-                            scope.launch {
+                            uiScope.launch {
                                 val r = snack.showSnackbar("Đã xóa một lần ghi", actionLabel = "Hoàn tác", duration = SnackbarDuration.Long)
                                 if (r == SnackbarResult.ActionPerformed) vm.restoreEntry(e)
                             }
