@@ -41,6 +41,7 @@ import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 private val UTC: TimeZone = TimeZone.getTimeZone("UTC")
@@ -166,6 +167,16 @@ fun IncomeScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, bottomB
                         if (remainingDays > 0 && fullTarget > actual)
                             Text("Cần thêm ${money((fullTarget - actual + remainingDays - 1) / remainingDays)}/ngày trong $remainingDays ngày còn lại để đạt mục tiêu.",
                                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        if (mode == 2 && past.isNotEmpty()) {
+                            // Dự định cả tháng = trung bình mỗi ngày (từ đầu tháng đến hôm nay, ngày chưa nhập tính 0) × tổng số ngày của tháng (cả T7, CN)
+                            val monthDays = end - start + 1
+                            val avg = actual / past.size
+                            val projected = (actual * monthDays + past.size / 2) / past.size
+                            Text("Thu nhập dự định của tháng: ${money(projected)}",
+                                style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                            Text("= trung bình ${money(avg)}/ngày (${past.size} ngày từ đầu tháng đến hiện tại) × $monthDays ngày của tháng, tính cả thứ 7 và chủ nhật",
+                                style = MaterialTheme.typography.labelSmall)
+                        }
                     }
                 }
             }
@@ -495,6 +506,12 @@ private fun MonthChart(weeks: List<WeekStat>, today: Long) {
     }
 }
 
+/** Đổi số giờ (ví dụ 8.5) thành "08:30". */
+private fun clock(h: Float): String {
+    val m = (h * 60).roundToInt() % (24 * 60)
+    return String.format(Locale.US, "%02d:%02d", m / 60, m % 60)
+}
+
 private fun minutesOfDay(ms: Long): Int {
     val c = Calendar.getInstance().apply { timeInMillis = ms }
     return c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
@@ -543,20 +560,24 @@ private fun DayChart(entries: List<IncomeEntry>, cumulative: Boolean, onMode: (B
             }
             var cum = baseline
             val pts: List<Pair<Float, Long>> = timed.map { e -> cum += e.amount; (minutesOfDay(e.occurredAt!!) / 60f) to (if (cumulative) cum else e.amount) }
-            val xMin = minOf(6f, floor(pts.first().first)).coerceAtLeast(0f)
-            val xMax = maxOf(22f, ceil(pts.last().first)).coerceAtMost(24f)
-            val line = if (cumulative) listOf(xMin to baseline) + pts else pts
+            // Trục giờ bắt đầu đúng từ lần ghi đầu tiên và kết thúc ở lần ghi cuối (tối thiểu 1 giờ để đồ thị không bị dồn một điểm)
+            val xMin = pts.first().first
+            val span = maxOf(pts.last().first - xMin, 1f)
+            val xMax = xMin + span
+            val line = pts
             val lo = minOf(0L, line.minOf { it.second })
             val hi = maxOf(1L, line.maxOf { it.second })
             val step = niceStep((hi - lo) / 4.0)
             val loT = Math.floorDiv(lo, step) * step
             val n = maxOf(1, ceil((hi - loT).toDouble() / step).toInt())
             val topT = loT + n * step
-            val tick = if (xMax - xMin <= 12f) 2f else 4f
+            val tick = listOf(0.25f, 0.5f, 1f, 2f, 3f, 4f, 6f).first { span / it <= 5f }   // khoảng chia nhãn giờ, tối đa ~5 nhãn
 
+            Text("Từ ${clock(xMin)} đến ${clock(pts.last().first)} · ${timed.size} lần ghi",
+                style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
             Canvas(Modifier.fillMaxWidth().height(220.dp).padding(top = 4.dp)) {
                 val lp = leftPad.toPx()
-                val rp = 12.dp.toPx()
+                val rp = 20.dp.toPx()
                 val topPad = 16.dp.toPx()
                 val botPad = 20.dp.toPx()
                 val plotW = size.width - lp - rp
@@ -571,14 +592,20 @@ private fun DayChart(entries: List<IncomeEntry>, cumulative: Boolean, onMode: (B
                     val layout = measurer.measure(AnnotatedString(shortMoney(v)), TextStyle(fontSize = 10.sp, color = labelColor))
                     drawText(layout, topLeft = Offset(lp - layout.size.width - 6.dp.toPx(), y - layout.size.height / 2f))
                 }
+                fun xLabel(hr: Float) {
+                    val layout = measurer.measure(AnnotatedString(clock(hr)), TextStyle(fontSize = 10.sp, color = labelColor))
+                    drawText(layout, topLeft = Offset(xOf(hr) - layout.size.width / 2f, topPad + plotH + 3.dp.toPx()))
+                }
+                val minGap = plotW * 0.14f   // không vẽ nhãn giờ trung gian quá sát nhãn đầu/cuối
                 var h = ceil(xMin / tick) * tick
                 while (h <= xMax) {
                     val x = xOf(h)
                     drawLine(gridColor, Offset(x, topPad), Offset(x, topPad + plotH), 1.dp.toPx())
-                    val layout = measurer.measure(AnnotatedString("${h.toInt()}h"), TextStyle(fontSize = 10.sp, color = labelColor))
-                    drawText(layout, topLeft = Offset(x - layout.size.width / 2f, topPad + plotH + 3.dp.toPx()))
+                    if (x - xOf(xMin) > minGap && xOf(xMax) - x > minGap) xLabel(h)
                     h += tick
                 }
+                xLabel(xMin)
+                xLabel(xMax)
                 val path = Path()
                 line.forEachIndexed { i, (hx, v) -> if (i == 0) path.moveTo(xOf(hx), yOf(v)) else path.lineTo(xOf(hx), yOf(v)) }
                 drawPath(path, OVER_COLOR, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
