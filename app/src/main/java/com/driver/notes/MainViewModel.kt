@@ -151,7 +151,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val paths = withContext(Dispatchers.IO) { images.map { if (it.startsWith("content://")) copyIn(Uri.parse(it)) else it } }
             val vpaths = withContext(Dispatchers.IO) { videos.take(MAX_VIDEOS).mapNotNull { runCatching { if (it.startsWith("content://")) copyVideoIn(Uri.parse(it)) else it }.getOrNull() } }
-            val s = Street(if (id > 0) id else 0, name.trim(), house.trim(), note.trim(), tags.joinToString(","), lat = lat, lng = lng, type = type)
+            val created = (if (id > 0) dao.get(id)?.street?.createdAt else null) ?: System.currentTimeMillis()   // giữ nguyên thời điểm thêm khi sửa
+            val s = Street(if (id > 0) id else 0, name.trim(), house.trim(), note.trim(), tags.joinToString(","), lat = lat, lng = lng, type = type, createdAt = created)
             if (id > 0) {   // xóa file ảnh/video đã bị gỡ khỏi ghi chú
                 val old = dao.get(id)
                 withContext(Dispatchers.IO) {
@@ -305,7 +306,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             val s = w.street
                             arr.put(JSONObject().put("id", s.id).put("name", s.name).put("houseNumber", s.houseNumber).put("note", s.note)
                                 .put("tags", s.tags).put("lat", s.lat ?: JSONObject.NULL).put("lng", s.lng ?: JSONObject.NULL)
-                                .put("type", s.type).put("updatedAt", s.updatedAt).put("images", imgs).put("videos", vids))
+                                .put("type", s.type).put("updatedAt", s.updatedAt).put("createdAt", s.createdAt).put("images", imgs).put("videos", vids))
                         }
                         zip.putNextEntry(ZipEntry("data.json"))
                         val ctArr = JSONArray()
@@ -378,7 +379,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 name = key.first, houseNumber = key.second, note = o.optString("note"), tags = o.optString("tags"),
                                 lat = if (o.isNull("lat")) null else o.getDouble("lat"),
                                 lng = if (o.isNull("lng")) null else o.getDouble("lng"),
-                                type = o.optString("type").ifBlank { "road" }, updatedAt = key.third))
+                                type = o.optString("type").ifBlank { "road" }, updatedAt = key.third, createdAt = o.optLong("createdAt", key.third)))
                             dao.addImages(paths.map { StreetImage(streetId = sid, path = it) })
                             dao.addVideos(vpaths.map { StreetVideo(streetId = sid, path = it) })
                             existing[key] = sid; streetIds[oldId] = sid; added++

@@ -233,6 +233,11 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
                                     }
                                     Text(w.street.name, style = MaterialTheme.typography.titleMedium)
                                     if (w.street.houseNumber.isNotBlank()) Text("Số nhà: ${w.street.houseNumber}", style = MaterialTheme.typography.bodySmall)
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+                                        Icon(Icons.Default.Schedule, null, Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Thêm " + fmtCreated(w.street.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                     if (sort == Sort.NEAR) {
                                         val sla = w.street.lat; val sln = w.street.lng
                                         if (sla != null && sln != null && loc != null)
@@ -451,5 +456,15 @@ fun EditScreen(vm: MainViewModel, id: Long, close: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+/** "Hôm nay 14:05", "Hôm qua 09:30", hoặc "12/12/2026 14:05". */
+private fun fmtCreated(t: Long): String {
+    val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(t))
+    return when (dayOf(System.currentTimeMillis()) - dayOf(t)) {
+        0L -> "Hôm nay $time"
+        1L -> "Hôm qua $time"
+        else -> SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date(t)) + " $time"
     }
 }

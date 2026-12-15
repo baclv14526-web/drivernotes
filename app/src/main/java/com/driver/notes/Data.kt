@@ -53,7 +53,8 @@ data class Street(
     val lng: Double? = null,
     val type: String = "road",          // khóa của PlaceType
     val deletedAt: Long? = null,        // != null: đang ở thùng rác
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val createdAt: Long = System.currentTimeMillis()   // thời điểm thêm mới ghi chú (không đổi khi sửa)
 ) { fun tagList() = tags.split(",").filter { it.isNotBlank() } }
 
 @Entity(
@@ -169,13 +170,20 @@ val MIGRATION_8_9 = object : Migration(8, 9) {
     }
 }
 
-@Database(entities = [Street::class, StreetImage::class, CustomerType::class, Encounter::class, StreetVideo::class, IncomeDay::class, IncomeEntry::class], version = 9, exportSchema = false)
+val MIGRATION_9_10 = object : Migration(9, 10) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE Street ADD COLUMN createdAt INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("UPDATE Street SET createdAt = updatedAt")   // ghi chú cũ chưa có thời điểm thêm: lấy tạm thời điểm cập nhật gần nhất
+    }
+}
+
+@Database(entities = [Street::class, StreetImage::class, CustomerType::class, Encounter::class, StreetVideo::class, IncomeDay::class, IncomeEntry::class], version = 10, exportSchema = false)
 abstract class AppDb : RoomDatabase() {
     abstract fun dao(): StreetDao
     companion object {
         @Volatile private var inst: AppDb? = null
         fun get(c: Context) = inst ?: synchronized(this) {
-            inst ?: Room.databaseBuilder(c.applicationContext, AppDb::class.java, "notes.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9).build().also { inst = it }
+            inst ?: Room.databaseBuilder(c.applicationContext, AppDb::class.java, "notes.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10).build().also { inst = it }
         }
     }
 }
