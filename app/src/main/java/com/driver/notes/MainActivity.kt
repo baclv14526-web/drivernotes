@@ -102,6 +102,10 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
     var more by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val listState = rememberLazyListState()
+    // Phân trang kiểu "load more": ban đầu hiện PAGE_SIZE ghi chú, cuộn tới cuối thì tải thêm một trang.
+    // Đổi tìm kiếm / bộ lọc / cách sắp xếp thì quay về trang đầu.
+    val pageSize = if (ui.sortKey.first == Sort.CLUSTER) CLUSTER_PAGE_SIZE else PAGE_SIZE
+    var visibleCount by remember(ui.sortKey, q, typeF, tagSel) { mutableStateOf(pageSize) }
     // Mỗi khi đổi cách sắp xếp (hoặc làm mới vị trí GPS ở "Gần tôi nhất"), cuộn về kết quả đầu tiên của danh sách đã sắp xếp
     LaunchedEffect(ui.sortKey) { listState.animateScrollToItem(0) }
     val snack = remember { SnackbarHostState() }
@@ -142,6 +146,7 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
     }
     val locPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
         if (r.values.any { it }) fetchLoc()
+        else if (vm.sort.value == Sort.CLUSTER) Toast.makeText(ctx, "Chưa có vị trí của bạn nên các khu vực được xếp theo tên", Toast.LENGTH_LONG).show()
         else { Toast.makeText(ctx, "Cần cấp quyền vị trí để sắp xếp theo khoảng cách", Toast.LENGTH_SHORT).show(); vm.sort.value = Sort.NEWEST }
     }
     Scaffold(
@@ -156,7 +161,7 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
                 DropdownMenu(menu, { menu = false }) {
                     Sort.values().forEach { s -> DropdownMenuItem(text = { Text(s.label) }, onClick = {
                         vm.sort.value = s; menu = false
-                        if (s == Sort.NEAR) locPerm.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                        if (s == Sort.NEAR || s == Sort.CLUSTER) locPerm.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
                     }) }
                 }
             }
@@ -219,8 +224,15 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
                 }
             }
             if (items.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.Center) { Text(if (filtering) "Không có kết quả phù hợp" else "Chưa có ghi chú nào") }
-            LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 80.dp)) {
-                items(items, key = { it.street.id }) { w ->
+            // Kiểu "Gom nhóm theo khu vực": hiển thị theo thẻ, mỗi trang tính theo số con đường (không cắt đôi một thẻ)
+            val cluster = ui.sortKey.first == Sort.CLUSTER
+            val shownUnits = remember(ui.groups, visibleCount) {
+                var c = 0
+                ui.groups.takeWhile { g -> val keep = c < visibleCount; c += g.members.size; keep }
+            }
+            val shownCount = if (cluster) shownUnits.sumOf { it.members.size } else minOf(visibleCount, items.size)
+            val firstNoGpsId = shownUnits.firstOrNull { it.noGps }?.members?.first()?.street?.id
+            val placeCard: @Composable (StreetWithImages) -> Unit = { w ->
                     Card(Modifier.fillMaxWidth().clickable { open(w.street.id) }) {
                         Column(Modifier.padding(12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -238,7 +250,7 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
                                         Spacer(Modifier.width(4.dp))
                                         Text("Thêm " + fmtCreated(w.street.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    if (sort == Sort.NEAR) {
+                                    if (sort == Sort.NEAR || sort == Sort.CLUSTER) {
                                         val sla = w.street.lat; val sln = w.street.lng
                                         if (sla != null && sln != null && loc != null)
                                             Text("Cách bạn " + formatDistance(distanceMeters(loc!!.first, loc!!.second, sla, sln)),
@@ -280,6 +292,29 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
                             }
                         }
                     }
+            }
+            LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 80.dp)) {
+                if (cluster) {
+                    items(shownUnits, key = { it.members.first().street.id }) { g ->
+                        Column {
+                            if (g.noGps && g.members.first().street.id == firstNoGpsId)
+                                Text("Chưa có tọa độ GPS", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(vertical = 8.dp))
+                            if (g.members.size >= 2) ClusterCard(g.members, loc, { open(it) }, { toDelete = it })
+                            else placeCard(g.members.first())
+                        }
+                    }
+                } else {
+                    items(items.take(visibleCount), key = { it.street.id }) { w -> placeCard(w) }
+                }
+                if (shownCount < items.size) item(key = "load-more") {
+                    // Mục này chỉ được dựng khi người dùng cuộn gần tới cuối danh sách -> tải thêm một trang
+                    LaunchedEffect(visibleCount) { delay(250); visibleCount += pageSize }
+                    Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    }
+                } else if (items.size > pageSize) item(key = "end-of-list") {
+                    Text("Đã hiển thị hết ${items.size} ghi chú", style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 }
             }
         }

@@ -19,6 +19,40 @@ import org.json.JSONObject
 import java.text.Normalizer
 import java.util.UUID
 
+/** Một "thẻ" trong kiểu sắp xếp gom nhóm: ≥ 2 địa điểm gần nhau thì vẽ chung một thẻ có viền; noGps = chưa có tọa độ. */
+data class PlaceGroup(val members: List<StreetWithImages>, val noGps: Boolean = false)
+
+/**
+ * Gom các địa điểm có tọa độ nằm trong bán kính dưới CLUSTER_RADIUS_M quanh một điểm "hạt giống".
+ * Hạt giống là điểm gần người dùng nhất (hoặc đứng đầu theo tên nếu chưa có GPS) nên các nhóm gần bạn nằm trên.
+ * Địa điểm chưa có tọa độ được xếp cuối, mỗi địa điểm một mục riêng.
+ */
+fun buildGroups(list: List<StreetWithImages>, loc: Pair<Double, Double>?): List<PlaceGroup> {
+    val withGps = list.filter { it.street.lat != null && it.street.lng != null }
+    val noGps = list.filter { it.street.lat == null || it.street.lng == null }.sortedBy { it.street.name.fold() }
+    val order = if (loc != null)
+        withGps.sortedBy { distanceMeters(loc.first, loc.second, it.street.lat!!, it.street.lng!!) }
+    else withGps.sortedBy { it.street.name.fold() }
+    val dLat = CLUSTER_RADIUS_M / 111_000.0   // lệch vĩ độ tối đa tương ứng bán kính, dùng để loại nhanh điểm quá xa
+    val taken = HashSet<Long>()
+    val out = mutableListOf<PlaceGroup>()
+    for (seed in order) {
+        if (!taken.add(seed.street.id)) continue
+        val sLat = seed.street.lat!!
+        val sLng = seed.street.lng!!
+        val members = mutableListOf(seed)
+        for (o in order) {
+            if (o.street.id in taken) continue
+            val la = o.street.lat!!
+            if (kotlin.math.abs(la - sLat) > dLat) continue
+            if (distanceMeters(sLat, sLng, la, o.street.lng!!) < CLUSTER_RADIUS_M) { taken += o.street.id; members += o }
+        }
+        out += PlaceGroup(members)
+    }
+    noGps.forEach { out += PlaceGroup(listOf(it), noGps = true) }
+    return out
+}
+
 /** Dữ liệu cho màn danh sách: kết quả đã lọc/sắp xếp kèm các số đếm. */
 data class ListUi(
     val items: List<StreetWithImages> = emptyList(),
@@ -26,16 +60,20 @@ data class ListUi(
     val allInScope: Int = 0,                              // số ghi chú khớp tìm kiếm + hashtag (trước khi lọc loại)
     val typeCounts: Map<String, Int> = emptyMap(),        // đếm theo loại
     val tagCounts: List<Pair<String, Int>> = emptyList(), // đếm theo hashtag, nhiều nhất lên đầu
+    val groups: List<PlaceGroup> = emptyList(),           // chỉ dùng khi sắp xếp "Gom nhóm theo khu vực"
     val sortKey: Pair<Sort, Pair<Double, Double>?> = Sort.NEWEST to null   // kiểu sắp xếp (và vị trí GPS nếu "Gần tôi nhất") mà danh sách items đang áp dụng
 )
 
 const val MAX_VIDEOS = 5
+const val CLUSTER_RADIUS_M = 2000.0   // bán kính gom nhóm theo GPS: dưới 2000 m
+const val CLUSTER_PAGE_SIZE = 100     // kiểu "Gom nhóm theo khu vực": mỗi trang 100 con đường, trên 100 mới load more
+const val PAGE_SIZE = 10   // số ghi chú hiển thị mỗi trang ở màn hình địa điểm (load more)
 const val MAX_VIDEO_MB = 100L
 const val MAX_VIDEO_BYTES = MAX_VIDEO_MB * 1024 * 1024
 const val TRASH_DAYS = 30L
 const val DAY_MS = 24L * 60 * 60 * 1000
 
-enum class Sort(val label: String) { NEWEST("Mới nhất"), NAME("Tên A→Z"), TYPE("Loại"), MEDIA("Có ảnh/video"), NEAR("Gần tôi nhất") }
+enum class Sort(val label: String) { NEWEST("Mới nhất"), NAME("Tên A→Z"), TYPE("Loại"), MEDIA("Có ảnh/video"), NEAR("Gần tôi nhất"), CLUSTER("Gom nhóm theo khu vực") }
 
 val PRESET_TAGS = listOf("Đang sửa chữa", "Hỏng đèn giao thông", "Tắc đường", "Ngập nước",
     "Cấm đường", "Đường một chiều", "Đường hẹp", "Cấm rẽ trái", "Cấm rẽ phải",
@@ -115,6 +153,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // Có ảnh hoặc video lên trước, chưa có thì xếp sau; trong mỗi nhóm thì ghi chú mới nhất trước
                 Sort.MEDIA -> compareByDescending<StreetWithImages> { it.images.isNotEmpty() || it.videos.isNotEmpty() }
                     .thenByDescending { it.street.updatedAt }
+                Sort.CLUSTER -> compareBy { it.street.name.fold() }   // thứ tự thật được tính ở buildGroups
                 Sort.NEAR -> {
                     val l = f.loc
                     if (l == null) compareBy { it.street.name.fold() }
@@ -134,13 +173,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val counts = byType.flatMap { it.street.tagList().distinct() }.groupingBy { it }.eachCount()
             val tagCounts = (counts.toList() + f.tags.filter { it !in counts }.map { it to 0 })
                 .sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first })
+            val sorted0 = byTags.filter { f.type == null || it.street.type == f.type }.sortedWith(cmp)
+            val groups = if (f.sort == Sort.CLUSTER) buildGroups(sorted0, f.loc) else emptyList()
             ListUi(
-                items = byTags.filter { f.type == null || it.street.type == f.type }.sortedWith(cmp),
+                items = if (f.sort == Sort.CLUSTER) groups.flatMap { it.members } else sorted0,
+                groups = groups,
                 total = live.size,
                 allInScope = byTags.size,
                 typeCounts = byTags.groupingBy { it.street.type }.eachCount(),
                 tagCounts = tagCounts,
-                sortKey = f.sort to (if (f.sort == Sort.NEAR) f.loc else null)
+                sortKey = f.sort to (if (f.sort == Sort.NEAR || f.sort == Sort.CLUSTER) f.loc else null)
             )
         }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ListUi())
 
