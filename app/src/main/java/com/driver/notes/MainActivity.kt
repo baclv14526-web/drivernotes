@@ -231,7 +231,6 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
                 ui.groups.takeWhile { g -> val keep = c < visibleCount; c += g.members.size; keep }
             }
             val shownCount = if (cluster) shownUnits.sumOf { it.members.size } else minOf(visibleCount, items.size)
-            val firstNoGpsId = shownUnits.firstOrNull { it.noGps }?.members?.first()?.street?.id
             val placeCard: @Composable (StreetWithImages) -> Unit = { w ->
                     Card(Modifier.fillMaxWidth().clickable { open(w.street.id) }) {
                         Column(Modifier.padding(12.dp)) {
@@ -296,12 +295,8 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
             LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 80.dp)) {
                 if (cluster) {
                     items(shownUnits, key = { it.members.first().street.id }) { g ->
-                        Column {
-                            if (g.noGps && g.members.first().street.id == firstNoGpsId)
-                                Text("Chưa có tọa độ GPS", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(vertical = 8.dp))
-                            if (g.members.size >= 2) ClusterCard(g.members, loc, { open(it) }, { toDelete = it })
-                            else placeCard(g.members.first())
-                        }
+                        if (g.members.size >= 2 || g.noGps) ClusterCard(g, loc, { open(it) }, { toDelete = it })
+                        else placeCard(g.members.first())
                     }
                 } else {
                     items(items.take(visibleCount), key = { it.street.id }) { w -> placeCard(w) }

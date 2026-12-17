@@ -20,12 +20,17 @@ import java.text.Normalizer
 import java.util.UUID
 
 /** Một "thẻ" trong kiểu sắp xếp gom nhóm: ≥ 2 địa điểm gần nhau thì vẽ chung một thẻ có viền; noGps = chưa có tọa độ. */
-data class PlaceGroup(val members: List<StreetWithImages>, val noGps: Boolean = false)
+data class PlaceGroup(
+    val members: List<StreetWithImages>,
+    val noGps: Boolean = false,        // true: nhóm "Chưa có GPS"
+    val part: Int = 1, val parts: Int = 1,   // nhóm "Chưa có GPS" quá dài được chia nhiều phần, mỗi phần tối đa CLUSTER_PAGE_SIZE địa điểm
+    val total: Int = members.size
+)
 
 /**
  * Gom các địa điểm có tọa độ nằm trong bán kính dưới CLUSTER_RADIUS_M quanh một điểm "hạt giống".
  * Hạt giống là điểm gần người dùng nhất (hoặc đứng đầu theo tên nếu chưa có GPS) nên các nhóm gần bạn nằm trên.
- * Địa điểm chưa có tọa độ được xếp cuối, mỗi địa điểm một mục riêng.
+ * Địa điểm chưa có tọa độ được gom chung thành nhóm "Chưa có GPS" ở cuối.
  */
 fun buildGroups(list: List<StreetWithImages>, loc: Pair<Double, Double>?): List<PlaceGroup> {
     val withGps = list.filter { it.street.lat != null && it.street.lng != null }
@@ -49,7 +54,9 @@ fun buildGroups(list: List<StreetWithImages>, loc: Pair<Double, Double>?): List<
         }
         out += PlaceGroup(members)
     }
-    noGps.forEach { out += PlaceGroup(listOf(it), noGps = true) }
+    // Các địa điểm chưa có GPS gom chung vào nhóm "Chưa có GPS" (xếp cuối)
+    val chunks = noGps.chunked(CLUSTER_PAGE_SIZE)
+    chunks.forEachIndexed { i, c -> out += PlaceGroup(c, noGps = true, part = i + 1, parts = chunks.size, total = noGps.size) }
     return out
 }
 

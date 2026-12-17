@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.LocationOff
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material3.*
@@ -18,26 +19,38 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-/** Một thẻ có viền gom nhiều địa điểm nằm gần nhau (trong bán kính CLUSTER_RADIUS_M). */
+/**
+ * Thẻ có viền gom nhiều địa điểm:
+ * - nhóm khu vực: các địa điểm nằm trong bán kính CLUSTER_RADIUS_M quanh địa điểm làm mốc;
+ * - nhóm "Chưa có GPS": các địa điểm chưa có tọa độ.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ClusterCard(members: List<StreetWithImages>, loc: Pair<Double, Double>?, onOpen: (Long) -> Unit, onDelete: (StreetWithImages) -> Unit) {
+fun ClusterCard(group: PlaceGroup, loc: Pair<Double, Double>?, onOpen: (Long) -> Unit, onDelete: (StreetWithImages) -> Unit) {
     val ctx = LocalContext.current
-    val primary = MaterialTheme.colorScheme.primary
+    val members = group.members
+    val accent = if (group.noGps) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
+    val rowIconColor = MaterialTheme.colorScheme.primary
     val first = members.first().street
     val fla = first.lat
     val fln = first.lng
-    val nearest = if (loc != null && fla != null && fln != null) distanceMeters(loc.first, loc.second, fla, fln) else null
+    val nearest = if (!group.noGps && loc != null && fla != null && fln != null) distanceMeters(loc.first, loc.second, fla, fln) else null
 
-    OutlinedCard(Modifier.fillMaxWidth(), border = BorderStroke(2.dp, primary)) {
+    OutlinedCard(Modifier.fillMaxWidth(), border = BorderStroke(2.dp, accent)) {
         Column {
-            Row(Modifier.fillMaxWidth().background(primary.copy(alpha = 0.10f)).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Place, null, tint = primary)
+            Row(Modifier.fillMaxWidth().background(accent.copy(alpha = 0.10f)).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (group.noGps) Icons.Default.LocationOff else Icons.Default.Place, null, tint = accent)
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("Khu vực gần nhau · ${members.size} địa điểm", style = MaterialTheme.typography.titleSmall, color = primary, fontWeight = FontWeight.Bold)
-                    Text("Trong bán kính ${(CLUSTER_RADIUS_M / 1000).toInt()} km" + (nearest?.let { " · gần nhất cách bạn ${formatDistance(it)}" } ?: ""),
-                        style = MaterialTheme.typography.labelSmall)
+                    val title = if (group.noGps) "Chưa có tọa độ GPS · ${group.total} địa điểm" + (if (group.parts > 1) " (phần ${group.part}/${group.parts})" else "")
+                    else "Khu vực gần nhau · ${members.size} địa điểm"
+                    Text(title, style = MaterialTheme.typography.titleSmall, color = accent, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (group.noGps) "Mở từng địa điểm và bấm biểu tượng định vị để bổ sung tọa độ"
+                        else "Trong bán kính ${(CLUSTER_RADIUS_M / 1000).toInt()} km quanh địa điểm đầu tiên" +
+                            (nearest?.let { " · địa điểm đó cách bạn ${formatDistance(it)}" } ?: ""),
+                        style = MaterialTheme.typography.labelSmall
+                    )
                 }
             }
             members.forEachIndexed { i, w ->
@@ -50,7 +63,7 @@ fun ClusterCard(members: List<StreetWithImages>, loc: Pair<Double, Double>?, onO
                     Modifier.fillMaxWidth().clickable { onOpen(st.id) }.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
                     verticalAlignment = Alignment.Top
                 ) {
-                    Icon(pt.icon, null, Modifier.size(20.dp), tint = primary)
+                    Icon(pt.icon, null, Modifier.size(20.dp), tint = rowIconColor)
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(st.name, style = MaterialTheme.typography.titleSmall)
