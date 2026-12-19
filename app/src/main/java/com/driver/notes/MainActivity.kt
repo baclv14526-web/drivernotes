@@ -8,6 +8,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import androidx.activity.enableEdgeToEdge
 import android.annotation.SuppressLint
@@ -106,8 +108,26 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
     // Đổi tìm kiếm / bộ lọc / cách sắp xếp thì quay về trang đầu.
     val pageSize = if (ui.sortKey.first == Sort.CLUSTER) CLUSTER_PAGE_SIZE else PAGE_SIZE
     var visibleCount by remember(ui.sortKey, q, typeF, tagSel) { mutableStateOf(pageSize) }
-    // Mỗi khi đổi cách sắp xếp (hoặc làm mới vị trí GPS ở "Gần tôi nhất"), cuộn về kết quả đầu tiên của danh sách đã sắp xếp
-    LaunchedEffect(ui.sortKey) { listState.animateScrollToItem(0) }
+    // Quay spin khi đổi cách sắp xếp / bộ lọc: ẩn danh sách, chờ tính xong (và có vị trí GPS nếu cần),
+    // rồi mới hiện lại danh sách từ kết quả đầu tiên.
+    var spinning by remember { mutableStateOf(false) }
+    var spinTick by remember { mutableStateOf(0) }
+    var firstSpin by remember { mutableStateOf(true) }
+    val locating by vm.locating.collectAsStateWithLifecycle()
+    LaunchedEffect(sort, tagSel, typeF, spinTick) {
+        if (firstSpin) { firstSpin = false; return@LaunchedEffect }   // lần vào màn hình đầu tiên: không quay
+        spinning = true
+        delay(450)   // quay tối thiểu để người dùng kịp nhìn thấy
+        withTimeoutOrNull(15_000) {
+            snapshotFlow {
+                val want = listOf(sort, tagSel, typeF, if (sort == Sort.NEAR || sort == Sort.CLUSTER) loc else null)
+                ui.filterKey == want && !locating
+            }.first { it }
+        }
+        if (vm.locating.value) vm.locating.value = false   // phòng khi GPS không trả lời
+        listState.requestScrollToItem(0)
+        spinning = false
+    }
     val snack = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var toDelete by remember { mutableStateOf<StreetWithImages?>(null) }
@@ -140,11 +160,13 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
             .addOnSuccessListener { l ->
                 if (l != null) vm.userLoc.value = l.latitude to l.longitude
                 else Toast.makeText(ctx, "Chưa lấy được vị trí, hãy bật GPS", Toast.LENGTH_SHORT).show()
+                vm.locating.value = false
             }
-            .addOnFailureListener { Toast.makeText(ctx, "Lỗi lấy vị trí", Toast.LENGTH_SHORT).show() }
+            .addOnFailureListener { vm.locating.value = false; Toast.makeText(ctx, "Lỗi lấy vị trí", Toast.LENGTH_SHORT).show() }
         Unit
     }
     val locPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
+        if (!r.values.any { it }) vm.locating.value = false
         if (r.values.any { it }) fetchLoc()
         else if (vm.sort.value == Sort.CLUSTER) Toast.makeText(ctx, "Chưa có vị trí của bạn nên các khu vực được xếp theo tên", Toast.LENGTH_LONG).show()
         else { Toast.makeText(ctx, "Cần cấp quyền vị trí để sắp xếp theo khoảng cách", Toast.LENGTH_SHORT).show(); vm.sort.value = Sort.NEWEST }
@@ -160,8 +182,11 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
                 TextButton(onClick = { menu = true }) { Icon(Icons.Default.Sort, null); Spacer(Modifier.width(4.dp)); Text(sort.label) }
                 DropdownMenu(menu, { menu = false }) {
                     Sort.values().forEach { s -> DropdownMenuItem(text = { Text(s.label) }, onClick = {
-                        vm.sort.value = s; menu = false
-                        if (s == Sort.NEAR || s == Sort.CLUSTER) locPerm.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                        vm.sort.value = s; menu = false; spinTick++
+                        if (s == Sort.NEAR || s == Sort.CLUSTER) {
+                            vm.locating.value = true
+                            locPerm.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                        }
                     }) }
                 }
             }
@@ -223,6 +248,15 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
                     FilterChip(t in tagSel, { vm.tagFilter.value = if (t in tagSel) tagSel - t else tagSel + t }, { Text("#$t ($n)") })
                 }
             }
+            if (spinning) {
+                Box(Modifier.fillMaxSize(), Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Spacer(Modifier.height(12.dp))
+                        Text(if (locating) "Đang lấy vị trí GPS…" else "Đang sắp xếp…", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            } else {
             if (items.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.Center) { Text(if (filtering) "Không có kết quả phù hợp" else "Chưa có ghi chú nào") }
             // Kiểu "Gom nhóm theo khu vực": hiển thị theo thẻ, mỗi trang tính theo số con đường (không cắt đôi một thẻ)
             val cluster = ui.sortKey.first == Sort.CLUSTER
@@ -312,6 +346,7 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
                         modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 }
             }
+            }
         }
     }
 }
@@ -337,6 +372,7 @@ fun EditScreen(vm: MainViewModel, id: Long, close: () -> Unit) {
     var saving by remember { mutableStateOf(false) }
     var initial by remember { mutableStateOf<String?>(null) }   // trạng thái ban đầu của form, để biết có thay đổi hay chưa
     var askDiscard by remember { mutableStateOf(false) }
+    var confirmGps by remember { mutableStateOf(false) }   // hỏi xác nhận trước khi ghi đè tọa độ GPS đã có
     val snapshot = { listOf(type, name, house, note, tags.toList(), coord, images.toList(), videos.toList()).toString() }
     LaunchedEffect(id) {
         if (id == 0L) initial = snapshot()
@@ -395,6 +431,18 @@ fun EditScreen(vm: MainViewModel, id: Long, close: () -> Unit) {
     viewer?.let { ImageViewer(it.first, it.second) { viewer = null } }
     player?.let { VideoPlayerDialog(it) { player = null } }
     BackHandler(onBack = goBack)
+    if (confirmGps) AlertDialog(
+        onDismissRequest = { confirmGps = false },
+        title = { Text("Cập nhật tọa độ GPS?") },
+        text = { Text("Địa điểm này đã có tọa độ:\n$coord\n\nBạn có muốn thay bằng vị trí hiện tại của bạn không? Tọa độ cũ sẽ bị ghi đè.") },
+        confirmButton = {
+            TextButton({
+                confirmGps = false
+                permLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            }) { Text("Có, cập nhật") }
+        },
+        dismissButton = { TextButton({ confirmGps = false }) { Text("Không") } }
+    )
     if (askDiscard) AlertDialog(
         onDismissRequest = { askDiscard = false },
         title = { Text("Chưa thể tự động lưu") },
@@ -424,7 +472,10 @@ fun EditScreen(vm: MainViewModel, id: Long, close: () -> Unit) {
                 OutlinedTextField(coord, { coord = it }, Modifier.weight(1f), label = { Text("Tọa độ GPS (vĩ độ, kinh độ)") },
                     singleLine = true, isError = coord.isNotBlank() && parsed == null)
                 if (locating) CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp))
-                else IconButton({ permLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) }) {
+                else IconButton({
+                    if (coord.isNotBlank()) confirmGps = true   // đã có tọa độ: hỏi trước, tránh bấm nhầm làm mất GPS cũ
+                    else permLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                }) {
                     Icon(Icons.Default.MyLocation, "Lấy vị trí hiện tại")
                 }
             }

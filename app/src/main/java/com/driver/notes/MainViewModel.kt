@@ -68,7 +68,8 @@ data class ListUi(
     val typeCounts: Map<String, Int> = emptyMap(),        // đếm theo loại
     val tagCounts: List<Pair<String, Int>> = emptyList(), // đếm theo hashtag, nhiều nhất lên đầu
     val groups: List<PlaceGroup> = emptyList(),           // chỉ dùng khi sắp xếp "Gom nhóm theo khu vực"
-    val sortKey: Pair<Sort, Pair<Double, Double>?> = Sort.NEWEST to null   // kiểu sắp xếp (và vị trí GPS nếu "Gần tôi nhất") mà danh sách items đang áp dụng
+    val sortKey: Pair<Sort, Pair<Double, Double>?> = Sort.NEWEST to null,   // kiểu sắp xếp (và vị trí GPS nếu "Gần tôi nhất") mà danh sách items đang áp dụng
+    val filterKey: List<Any?> = emptyList()   // (sắp xếp, hashtag, loại, vị trí) mà danh sách đang áp dụng, để biết khi nào đã tính xong
 )
 
 const val MAX_VIDEOS = 5
@@ -147,6 +148,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Vị trí GPS hiện tại của người dùng (vĩ độ, kinh độ), dùng cho sắp xếp "Gần tôi nhất". */
     val userLoc = MutableStateFlow<Pair<Double, Double>?>(null)
+    /** true trong lúc đang xin quyền / lấy vị trí GPS (màn danh sách dùng để quay spin cho tới khi có vị trí). */
+    val locating = MutableStateFlow(false)
 
     private data class Filters(val q: String, val sort: Sort, val tags: Set<String>, val type: String?, val loc: Pair<Double, Double>?)
 
@@ -189,7 +192,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 allInScope = byTags.size,
                 typeCounts = byTags.groupingBy { it.street.type }.eachCount(),
                 tagCounts = tagCounts,
-                sortKey = f.sort to (if (f.sort == Sort.NEAR || f.sort == Sort.CLUSTER) f.loc else null)
+                sortKey = f.sort to (if (f.sort == Sort.NEAR || f.sort == Sort.CLUSTER) f.loc else null),
+                filterKey = listOf(f.sort, f.tags, f.type, if (f.sort == Sort.NEAR || f.sort == Sort.CLUSTER) f.loc else null)
             )
         }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ListUi())
 
