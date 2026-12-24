@@ -24,21 +24,22 @@ data class PlaceGroup(
     val members: List<StreetWithImages>,
     val noGps: Boolean = false,        // true: nhóm "Chưa có GPS"
     val part: Int = 1, val parts: Int = 1,   // nhóm "Chưa có GPS" quá dài được chia nhiều phần, mỗi phần tối đa CLUSTER_PAGE_SIZE địa điểm
-    val total: Int = members.size
+    val total: Int = members.size,
+    val radiusM: Int = 0               // bán kính đã dùng để gom nhóm (mét)
 )
 
 /**
- * Gom các địa điểm có tọa độ nằm trong bán kính dưới CLUSTER_RADIUS_M quanh một điểm "hạt giống".
+ * Gom các địa điểm có tọa độ nằm trong bán kính radiusM (mét) quanh một điểm "hạt giống" (mốc).
  * Hạt giống là điểm gần người dùng nhất (hoặc đứng đầu theo tên nếu chưa có GPS) nên các nhóm gần bạn nằm trên.
  * Địa điểm chưa có tọa độ được gom chung thành nhóm "Chưa có GPS" ở cuối.
  */
-fun buildGroups(list: List<StreetWithImages>, loc: Pair<Double, Double>?): List<PlaceGroup> {
+fun buildGroups(list: List<StreetWithImages>, loc: Pair<Double, Double>?, radiusM: Int): List<PlaceGroup> {
     val withGps = list.filter { it.street.lat != null && it.street.lng != null }
     val noGps = list.filter { it.street.lat == null || it.street.lng == null }.sortedBy { it.street.name.fold() }
     val order = if (loc != null)
         withGps.sortedBy { distanceMeters(loc.first, loc.second, it.street.lat!!, it.street.lng!!) }
     else withGps.sortedBy { it.street.name.fold() }
-    val dLat = CLUSTER_RADIUS_M / 111_000.0   // lệch vĩ độ tối đa tương ứng bán kính, dùng để loại nhanh điểm quá xa
+    val dLat = radiusM / 111_000.0   // lệch vĩ độ tối đa tương ứng bán kính, dùng để loại nhanh điểm quá xa
     val taken = HashSet<Long>()
     val out = mutableListOf<PlaceGroup>()
     for (seed in order) {
@@ -50,9 +51,9 @@ fun buildGroups(list: List<StreetWithImages>, loc: Pair<Double, Double>?): List<
             if (o.street.id in taken) continue
             val la = o.street.lat!!
             if (kotlin.math.abs(la - sLat) > dLat) continue
-            if (distanceMeters(sLat, sLng, la, o.street.lng!!) < CLUSTER_RADIUS_M) { taken += o.street.id; members += o }
+            if (distanceMeters(sLat, sLng, la, o.street.lng!!) <= radiusM) { taken += o.street.id; members += o }
         }
-        out += PlaceGroup(members)
+        out += PlaceGroup(members, radiusM = radiusM)
     }
     // Các địa điểm chưa có GPS gom chung vào nhóm "Chưa có GPS" (xếp cuối)
     val chunks = noGps.chunked(CLUSTER_PAGE_SIZE)
@@ -67,21 +68,25 @@ data class ListUi(
     val allInScope: Int = 0,                              // số ghi chú khớp tìm kiếm + hashtag (trước khi lọc loại)
     val typeCounts: Map<String, Int> = emptyMap(),        // đếm theo loại
     val tagCounts: List<Pair<String, Int>> = emptyList(), // đếm theo hashtag, nhiều nhất lên đầu
-    val groups: List<PlaceGroup> = emptyList(),           // chỉ dùng khi sắp xếp "Gom nhóm theo khu vực"
+    val groups: List<PlaceGroup> = emptyList(),           // chỉ dùng khi sắp xếp "Nhóm theo khu vực"
     val sortKey: Pair<Sort, Pair<Double, Double>?> = Sort.NEWEST to null,   // kiểu sắp xếp (và vị trí GPS nếu "Gần tôi nhất") mà danh sách items đang áp dụng
     val filterKey: List<Any?> = emptyList()   // (sắp xếp, hashtag, loại, vị trí) mà danh sách đang áp dụng, để biết khi nào đã tính xong
 )
 
 const val MAX_VIDEOS = 5
-const val CLUSTER_RADIUS_M = 2000.0   // bán kính gom nhóm theo GPS: dưới 2000 m
-const val CLUSTER_PAGE_SIZE = 100     // kiểu "Gom nhóm theo khu vực": mỗi trang 100 con đường, trên 100 mới load more
+const val DEFAULT_CLUSTER_RADIUS_M = 1000          // bán kính mặc định khi nhóm theo khu vực: 1 km
+val CLUSTER_RADIUS_OPTIONS = listOf(500, 1000, 2000)   // các mức người dùng được chọn (mét)
+
+/** 500 -> "500 m", 1000 -> "1 km", 2000 -> "2 km" */
+fun radiusLabel(m: Int): String = if (m % 1000 == 0) "${m / 1000} km" else "$m m"
+const val CLUSTER_PAGE_SIZE = 100     // kiểu "Nhóm theo khu vực": mỗi trang 100 con đường, trên 100 mới load more
 const val PAGE_SIZE = 10   // số ghi chú hiển thị mỗi trang ở màn hình địa điểm (load more)
 const val MAX_VIDEO_MB = 100L
 const val MAX_VIDEO_BYTES = MAX_VIDEO_MB * 1024 * 1024
 const val TRASH_DAYS = 30L
 const val DAY_MS = 24L * 60 * 60 * 1000
 
-enum class Sort(val label: String) { NEWEST("Mới nhất"), NAME("Tên A→Z"), TYPE("Loại"), MEDIA("Có ảnh/video"), NEAR("Gần tôi nhất"), CLUSTER("Gom nhóm theo khu vực") }
+enum class Sort(val label: String) { NEWEST("Mới nhất"), NAME("Tên A→Z"), TYPE("Loại"), MEDIA("Có ảnh/video"), NEAR("Gần tôi nhất"), CLUSTER("Nhóm theo khu vực") }
 
 val PRESET_TAGS = listOf("Đang sửa chữa", "Hỏng đèn giao thông", "Tắc đường", "Ngập nước",
     "Cấm đường", "Đường một chiều", "Đường hẹp", "Cấm rẽ trái", "Cấm rẽ phải",
@@ -100,6 +105,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Kỳ vọng mặc định mỗi ngày (đ). */
     val dailyTarget = MutableStateFlow(settings.getLong("daily_target", 500_000L))
     fun setDailyTarget(v: Long) { settings.edit().putLong("daily_target", v).apply(); dailyTarget.value = v }
+
+    /** Bán kính nhóm theo khu vực (mét), được ghi nhớ giữa các lần mở app. */
+    val clusterRadius = MutableStateFlow(settings.getInt("cluster_radius_m", DEFAULT_CLUSTER_RADIUS_M))
+    fun setClusterRadius(m: Int) { settings.edit().putInt("cluster_radius_m", m).apply(); clusterRadius.value = m }
 
     val incomeDays: StateFlow<List<IncomeDay>> =
         dao.incomeDays().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -154,7 +163,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private data class Filters(val q: String, val sort: Sort, val tags: Set<String>, val type: String?, val loc: Pair<Double, Double>?)
 
     val ui: StateFlow<ListUi> =
-        combine(dao.all(), combine(query, sort, tagFilter, typeFilter, userLoc) { q, s, t, ty, l -> Filters(q, s, t, ty, l) }) { all, f ->
+        combine(dao.all(), combine(query, sort, tagFilter, typeFilter, userLoc) { q, s, t, ty, l -> Filters(q, s, t, ty, l) }, clusterRadius) { all, f, radius ->
             val k = f.q.fold().trim()
             val cmp: Comparator<StreetWithImages> = when (f.sort) {
                 Sort.NEWEST -> compareByDescending { it.street.updatedAt }
@@ -184,7 +193,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val tagCounts = (counts.toList() + f.tags.filter { it !in counts }.map { it to 0 })
                 .sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first })
             val sorted0 = byTags.filter { f.type == null || it.street.type == f.type }.sortedWith(cmp)
-            val groups = if (f.sort == Sort.CLUSTER) buildGroups(sorted0, f.loc) else emptyList()
+            val groups = if (f.sort == Sort.CLUSTER) buildGroups(sorted0, f.loc, radius) else emptyList()
             ListUi(
                 items = if (f.sort == Sort.CLUSTER) groups.flatMap { it.members } else sorted0,
                 groups = groups,
@@ -193,7 +202,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 typeCounts = byTags.groupingBy { it.street.type }.eachCount(),
                 tagCounts = tagCounts,
                 sortKey = f.sort to (if (f.sort == Sort.NEAR || f.sort == Sort.CLUSTER) f.loc else null),
-                filterKey = listOf(f.sort, f.tags, f.type, if (f.sort == Sort.NEAR || f.sort == Sort.CLUSTER) f.loc else null)
+                filterKey = listOf(f.sort, f.tags, f.type, if (f.sort == Sort.NEAR || f.sort == Sort.CLUSTER) f.loc else null, if (f.sort == Sort.CLUSTER) radius else null)
             )
         }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ListUi())
 

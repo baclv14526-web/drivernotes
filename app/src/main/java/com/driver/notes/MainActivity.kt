@@ -93,6 +93,7 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
     val tagSel by vm.tagFilter.collectAsStateWithLifecycle()
     val typeF by vm.typeFilter.collectAsStateWithLifecycle()
     val loc by vm.userLoc.collectAsStateWithLifecycle()
+    val radius by vm.clusterRadius.collectAsStateWithLifecycle()
     val trashItems by vm.trash.collectAsStateWithLifecycle()
     val summary by vm.placeEncounterSummary.collectAsStateWithLifecycle()
     var menu by remember { mutableStateOf(false) }
@@ -107,20 +108,20 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
     // Phân trang kiểu "load more": ban đầu hiện PAGE_SIZE ghi chú, cuộn tới cuối thì tải thêm một trang.
     // Đổi tìm kiếm / bộ lọc / cách sắp xếp thì quay về trang đầu.
     val pageSize = if (ui.sortKey.first == Sort.CLUSTER) CLUSTER_PAGE_SIZE else PAGE_SIZE
-    var visibleCount by remember(ui.sortKey, q, typeF, tagSel) { mutableStateOf(pageSize) }
+    var visibleCount by remember(ui.sortKey, q, typeF, tagSel, radius) { mutableStateOf(pageSize) }
     // Quay spin khi đổi cách sắp xếp / bộ lọc: ẩn danh sách, chờ tính xong (và có vị trí GPS nếu cần),
     // rồi mới hiện lại danh sách từ kết quả đầu tiên.
     var spinning by remember { mutableStateOf(false) }
     var spinTick by remember { mutableStateOf(0) }
     var firstSpin by remember { mutableStateOf(true) }
     val locating by vm.locating.collectAsStateWithLifecycle()
-    LaunchedEffect(sort, tagSel, typeF, spinTick) {
+    LaunchedEffect(sort, tagSel, typeF, spinTick, radius) {
         if (firstSpin) { firstSpin = false; return@LaunchedEffect }   // lần vào màn hình đầu tiên: không quay
         spinning = true
         delay(450)   // quay tối thiểu để người dùng kịp nhìn thấy
         withTimeoutOrNull(15_000) {
             snapshotFlow {
-                val want = listOf(sort, tagSel, typeF, if (sort == Sort.NEAR || sort == Sort.CLUSTER) loc else null)
+                val want = listOf(sort, tagSel, typeF, if (sort == Sort.NEAR || sort == Sort.CLUSTER) loc else null, if (sort == Sort.CLUSTER) radius else null)
                 ui.filterKey == want && !locating
             }.first { it }
         }
@@ -236,6 +237,10 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
                 Text("Tổng cộng ${ui.total} ghi chú · đang hiển thị ${items.size}", style = MaterialTheme.typography.labelMedium)
                 if (filtering) TextButton({ vm.query.value = ""; vm.typeFilter.value = null; vm.tagFilter.value = emptySet() }) { Text("Xóa bộ lọc") }
             }
+            if (sort == Sort.CLUSTER) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                Text("Bán kính nhóm:", style = MaterialTheme.typography.labelMedium)
+                CLUSTER_RADIUS_OPTIONS.forEach { m -> FilterChip(radius == m, { vm.setClusterRadius(m) }, { Text(radiusLabel(m)) }) }
+            }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
                 item { FilterChip(typeF == null, { vm.typeFilter.value = null }, { Text("Tất cả (${ui.allInScope})") }) }
                 items(PlaceType.values().toList()) { t ->
@@ -258,7 +263,7 @@ fun ListScreen(vm: MainViewModel, themeMode: Int, onTheme: () -> Unit, onTrash: 
                 }
             } else {
             if (items.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.Center) { Text(if (filtering) "Không có kết quả phù hợp" else "Chưa có ghi chú nào") }
-            // Kiểu "Gom nhóm theo khu vực": hiển thị theo thẻ, mỗi trang tính theo số con đường (không cắt đôi một thẻ)
+            // Kiểu "Nhóm theo khu vực": hiển thị theo thẻ, mỗi trang tính theo số con đường (không cắt đôi một thẻ)
             val cluster = ui.sortKey.first == Sort.CLUSTER
             val shownUnits = remember(ui.groups, visibleCount) {
                 var c = 0

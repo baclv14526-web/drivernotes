@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.dp
 
 /**
  * Thẻ có viền gom nhiều địa điểm:
- * - nhóm khu vực: các địa điểm nằm trong bán kính CLUSTER_RADIUS_M quanh địa điểm làm mốc;
+ * - nhóm khu vực: các địa điểm nằm trong bán kính đã chọn (group.radiusM) quanh địa điểm làm mốc;
  * - nhóm "Chưa có GPS": các địa điểm chưa có tọa độ.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -47,7 +47,7 @@ fun ClusterCard(group: PlaceGroup, loc: Pair<Double, Double>?, onOpen: (Long) ->
                     Text(title, style = MaterialTheme.typography.titleSmall, color = accent, fontWeight = FontWeight.Bold)
                     Text(
                         if (group.noGps) "Mở từng địa điểm và bấm biểu tượng định vị để bổ sung tọa độ"
-                        else "Trong bán kính ${(CLUSTER_RADIUS_M / 1000).toInt()} km quanh địa điểm đầu tiên" +
+                        else "Trong bán kính ${radiusLabel(group.radiusM)} quanh địa điểm đầu tiên" +
                             (nearest?.let { " · địa điểm đó cách bạn ${formatDistance(it)}" } ?: ""),
                         style = MaterialTheme.typography.labelSmall
                     )
